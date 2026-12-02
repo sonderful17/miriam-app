@@ -14,6 +14,88 @@ const moonEmojis = {
   lastQuarter: '🌗',
 };
 
+// --- Date helpers ---------------------------------------------------------
+// Dates are stored as 'YYYY-MM-DD' strings in the user's *local* calendar.
+// `new Date('YYYY-MM-DD')` and `toISOString()` both use UTC, which shifts the
+// date by a day for anyone west of UTC, so always go through these helpers.
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+const toLocalDateStr = (date = new Date()) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const parseLocalDate = (str) => {
+  const [y, m, d] = str.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+// Whole calendar days from `fromStr` to `toStr` (rounded, so DST shifts don't matter)
+const daysBetween = (fromStr, toStr) =>
+  Math.round((parseLocalDate(toStr) - parseLocalDate(fromStr)) / MS_PER_DAY);
+
+const addDays = (dateStr, n) => {
+  const date = parseLocalDate(dateStr);
+  date.setDate(date.getDate() + n);
+  return toLocalDateStr(date);
+};
+
+const formatLocalDate = (str) => (str ? parseLocalDate(str).toLocaleDateString() : '—');
+
+// --- Phase model ------------------------------------------------------------
+// The luteal phase is fairly constant (~12–14 days); cycle-length variation
+// comes from the follicular phase. So ovulation is anchored to the END of the
+// cycle (≈ cycleLength − 14), not fixed at day 14. For a 28-day cycle this
+// gives the classic ranges: Menstrual 1–5, Follicular 6–13, Ovulatory 14–16,
+// Early Luteal 17–23, Late Luteal 24–28.
+const DEFAULT_CYCLE_LENGTH = 28;
+const DEFAULT_PERIOD_LENGTH = 5;
+
+const sanitiseLengths = (cycleLength, periodLength) => {
+  const cycle = Number.isFinite(cycleLength) && cycleLength >= 15 && cycleLength <= 60
+    ? Math.round(cycleLength) : DEFAULT_CYCLE_LENGTH;
+  const period = Number.isFinite(periodLength) && periodLength >= 1 && periodLength <= 14
+    ? Math.round(periodLength) : DEFAULT_PERIOD_LENGTH;
+  return { cycle, period: Math.min(period, cycle - 1) };
+};
+
+// Inclusive day ranges for each phase. A range with start > end is empty
+// (e.g. a very short cycle with a long period can have no follicular days).
+const getPhaseRanges = (cycleLength, periodLength) => {
+  const { cycle, period } = sanitiseLengths(cycleLength, periodLength);
+  const ovulatoryStart = Math.max(period + 1, cycle - 14);
+  const ovulatoryEnd = Math.max(ovulatoryStart, cycle - 12);
+  const lateLutealStart = Math.max(ovulatoryEnd + 1, cycle - 4);
+  return {
+    'Menstrual': { start: 1, end: period },
+    'Follicular': { start: period + 1, end: ovulatoryStart - 1 },
+    'Ovulatory': { start: ovulatoryStart, end: ovulatoryEnd },
+    'Early Luteal': { start: ovulatoryEnd + 1, end: lateLutealStart - 1 },
+    'Late Luteal': { start: lateLutealStart, end: cycle },
+  };
+};
+
+const PHASE_ORDER = ['Menstrual', 'Follicular', 'Ovulatory', 'Early Luteal', 'Late Luteal'];
+
+const getPhaseForCycleDay = (cycleDay, cycleLength, periodLength) => {
+  const ranges = getPhaseRanges(cycleLength, periodLength);
+  const phase = PHASE_ORDER.find((p) => cycleDay >= ranges[p].start && cycleDay <= ranges[p].end)
+    ?? 'Late Luteal';
+  return { phase, phaseDay: cycleDay - ranges[phase].start + 1 };
+};
+
+const formatPhaseRange = ({ start, end }) =>
+  start > end ? 'none this cycle' : start === end ? `Day ${start}` : `Days ${start}–${end}`;
+
+// Period length in days from inclusive start/end dates, or null if unusable
+const periodLengthFromDates = (startStr, endStr) => {
+  if (!startStr || !endStr) return null;
+  const length = daysBetween(startStr, endStr) + 1;
+  return length >= 1 && length <= 14 ? length : null;
+};
+
 const CycleApp = () => {
   const [userData, setUserData] = useState(null);
   const [currentStep, setCurrentStep] = useState(0);
@@ -43,9 +125,13 @@ const CycleApp = () => {
 
   // Complete onboarding
   const completeOnboarding = () => {
+    const periodLength = periodLengthFromDates(onboardingData.lastPeriodStart, onboardingData.lastPeriodEnd);
+    const { cycle } = sanitiseLengths(onboardingData.averageCycleLength, DEFAULT_PERIOD_LENGTH);
     const newUserData = {
       profile: {
         ...onboardingData,
+        averageCycleLength: cycle,
+        averagePeriodLength: periodLength ?? DEFAULT_PERIOD_LENGTH,
         createdAt: new Date().toISOString()
       },
       dailyLogs: {},
@@ -69,36 +155,18 @@ const CycleApp = () => {
   const calculatePhase = () => {
     if (!userData?.profile?.lastPeriodStart) return null;
     
-    const today = new Date();
-    const periodStart = new Date(userData.profile.lastPeriodStart);
-    const daysSincePeriod = Math.floor((today - periodStart) / (1000 * 60 * 60 * 24));
-    const cycleDay = (daysSincePeriod % userData.profile.averageCycleLength) + 1;
-    
-    let phase, phaseDay, phaseColor;
-    
-    if (cycleDay <= userData.profile.averagePeriodLength) {
-      phase = 'Menstrual';
-      phaseDay = cycleDay;
-      phaseColor = 'from-plum-900 to-plum-800';
-    } else if (cycleDay <= 13) {
-      phase = 'Follicular';
-      phaseDay = cycleDay - userData.profile.averagePeriodLength;
-      phaseColor = 'from-peach-300 to-peach-400';
-    } else if (cycleDay <= 16) {
-      phase = 'Ovulatory';
-      phaseDay = cycleDay - 13;
-      phaseColor = 'from-peach-400 to-peach-600';
-    } else if (cycleDay <= 23) {
-      phase = 'Early Luteal';
-      phaseDay = cycleDay - 16;
-      phaseColor = 'from-plum-500 to-plum-600';
-    } else {
-      phase = 'Late Luteal';
-      phaseDay = cycleDay - 23;
-      phaseColor = 'from-plum-700 to-plum-800';
-    }
-    
-    return { phase, cycleDay, phaseDay, phaseColor };
+    const { cycle, period } = sanitiseLengths(
+      userData.profile.averageCycleLength,
+      userData.profile.averagePeriodLength
+    );
+    const daysSincePeriod = daysBetween(userData.profile.lastPeriodStart, toLocalDateStr());
+    // Positive modulo, so a start date in the future can't produce a negative day
+    const cycleDay = (((daysSincePeriod % cycle) + cycle) % cycle) + 1;
+
+    const { phase, phaseDay } = getPhaseForCycleDay(cycleDay, cycle, period);
+    const phaseColor = phaseGuides[phase].color;
+
+    return { phase, cycleDay, phaseDay, phaseColor, cycleLength: cycle };
   };
 
   // Get guidance based on phase and daily inputs
@@ -315,7 +383,6 @@ const CycleApp = () => {
       icon: 'new',
       color: 'from-plum-900 to-plum-800',
       cardBg: 'bg-gradient-to-br from-plum-100 to-plum-200',
-      days: 'Days 1–5',
       overview: 'Estrogen and progesterone drop to their lowest levels, triggering menstruation. Your body sheds the uterine lining built up during the previous cycle. Your basal metabolic rate is at its lowest point.',
       sections: [
         {
@@ -363,7 +430,6 @@ const CycleApp = () => {
       icon: 'waxingCrescent',
       color: 'from-peach-300 to-peach-400',
       cardBg: 'bg-gradient-to-br from-peach-50 to-peach-100',
-      days: 'Days 6–13',
       overview: 'Estrogen rises steadily from low to moderate-high levels. FSH causes several ovarian follicles to mature. Rising estrogen increases serotonin, dopamine, and acetylcholine production, improving insulin sensitivity and enhancing neuroplasticity. This is your brain\'s "spring".',
       sections: [
         {
@@ -417,7 +483,6 @@ const CycleApp = () => {
       icon: 'full',
       color: 'from-peach-400 to-peach-600',
       cardBg: 'bg-gradient-to-br from-peach-100 to-peach-200',
-      days: 'Days 14–16',
       overview: 'Estrogen peaks, LH surges triggering ovulation, and testosterone rises. Peak estrogen enhances communication centres in the brain, increases dopamine and serotonin, and heightens emotional attunement. You\'re biologically primed for connection and performance.',
       sections: [
         {
@@ -471,7 +536,6 @@ const CycleApp = () => {
       icon: 'waningGibbous',
       color: 'from-plum-500 to-plum-600',
       cardBg: 'bg-gradient-to-br from-plum-50 to-plum-100',
-      days: 'Days 17–23',
       overview: 'Progesterone begins rising after ovulation and climbs steadily. Estrogen rises again (secondary peak) but stays lower than ovulation. Both hormones are elevated together. Progesterone has a calming, slightly sedating effect and raises body temperature, increasing metabolic rate.',
       sections: [
         {
@@ -525,7 +589,6 @@ const CycleApp = () => {
       icon: 'lastQuarter',
       color: 'from-plum-700 to-plum-800',
       cardBg: 'bg-gradient-to-br from-plum-100 to-plum-200',
-      days: 'Days 24–28',
       overview: 'Progesterone and estrogen both drop sharply in the days before your period. This hormonal crash triggers PMS symptoms. Serotonin and dopamine decrease, and your body is preparing for menstruation.',
       sections: [
         {
@@ -628,7 +691,7 @@ const CycleApp = () => {
               type="date"
               value={onboardingData.lastPeriodStart}
               onChange={(e) => setOnboardingData({...onboardingData, lastPeriodStart: e.target.value})}
-              max={new Date().toISOString().split('T')[0]}
+              max={toLocalDateStr()}
               className="w-full px-4 py-3 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none text-lg"
             />
           </div>
@@ -671,7 +734,7 @@ const CycleApp = () => {
               value={onboardingData.lastPeriodEnd}
               onChange={(e) => setOnboardingData({...onboardingData, lastPeriodEnd: e.target.value})}
               min={onboardingData.lastPeriodStart}
-              max={new Date().toISOString().split('T')[0]}
+              max={toLocalDateStr()}
               className="w-full px-4 py-3 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none text-lg"
             />
           </div>
@@ -770,7 +833,7 @@ const CycleApp = () => {
     energy: '',
     stress: '',
   });
-    const today = new Date().toISOString().split('T')[0];
+    const today = toLocalDateStr();
     const existingLog = userData?.dailyLogs?.[today];
 
     const saveTodayLog = () => {
@@ -1034,34 +1097,15 @@ const CycleApp = () => {
 
     const calculateStreak = () => {
       const logs = userData?.dailyLogs || {};
-      const dates = Object.keys(logs).sort().reverse();
-      
-      if (dates.length === 0) return 0;
-      
-      const today = new Date().toISOString().split('T')[0];
+      // If today isn't logged yet, keep the streak alive by counting from yesterday
+      let dateStr = toLocalDateStr();
+      if (!logs[dateStr]) dateStr = addDays(dateStr, -1);
+
       let streak = 0;
-      let currentDate = new Date();
-      
-      // Check if today is logged
-      if (!logs[today]) {
-        // If today isn't logged, check if yesterday was (grace period)
-        currentDate.setDate(currentDate.getDate() - 1);
-        const yesterday = currentDate.toISOString().split('T')[0];
-        if (!logs[yesterday]) return 0;
+      while (logs[dateStr]) {
+        streak++;
+        dateStr = addDays(dateStr, -1);
       }
-      
-      // Count backwards from today
-      currentDate = new Date();
-      while (true) {
-        const dateStr = currentDate.toISOString().split('T')[0];
-        if (logs[dateStr]) {
-          streak++;
-          currentDate.setDate(currentDate.getDate() - 1);
-        } else {
-          break;
-        }
-      }
-      
       return streak;
     };
 
@@ -1076,12 +1120,22 @@ const CycleApp = () => {
       setIsEditingProfile(true);
     };
 
+    // Changing the period dates updates the period length; it can still be edited by hand
+    const updatePeriodDate = (field, value) => {
+      const next = { ...editedProfile, [field]: value };
+      const length = periodLengthFromDates(next.lastPeriodStart, next.lastPeriodEnd);
+      setEditedProfile(length ? { ...next, averagePeriodLength: length } : next);
+    };
+
     const saveProfileEdits = () => {
+      const { cycle, period } = sanitiseLengths(editedProfile.averageCycleLength, editedProfile.averagePeriodLength);
       const updatedData = {
         ...userData,
         profile: {
           ...userData.profile,
-          ...editedProfile
+          ...editedProfile,
+          averageCycleLength: cycle,
+          averagePeriodLength: period
         }
       };
       saveUserData(updatedData);
@@ -1094,7 +1148,7 @@ const CycleApp = () => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `miriam-cycle-data-${new Date().toISOString().split('T')[0]}.json`;
+      link.download = `miriam-cycle-data-${toLocalDateStr()}.json`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -1199,11 +1253,11 @@ const CycleApp = () => {
                 </div>
                 <div className="flex justify-between py-2 border-b border-plum-50">
                   <span className="text-plum-500">Last Period Start</span>
-                  <span className="font-semibold text-plum-900">{new Date(userData.profile.lastPeriodStart).toLocaleDateString()}</span>
+                  <span className="font-semibold text-plum-900">{formatLocalDate(userData.profile.lastPeriodStart)}</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-plum-50">
                   <span className="text-plum-500">Last Period End</span>
-                  <span className="font-semibold text-plum-900">{new Date(userData.profile.lastPeriodEnd).toLocaleDateString()}</span>
+                  <span className="font-semibold text-plum-900">{formatLocalDate(userData.profile.lastPeriodEnd)}</span>
                 </div>
                 <div className="flex justify-between py-2">
                   <span className="text-plum-500">Irregular Cycle</span>
@@ -1214,11 +1268,11 @@ const CycleApp = () => {
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-plum-900 mb-2">Last Period Start</label>
-                  <input type="date" value={editedProfile.lastPeriodStart} onChange={(e) => setEditedProfile({...editedProfile, lastPeriodStart: e.target.value})} max={new Date().toISOString().split('T')[0]} className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none" />
+                  <input type="date" value={editedProfile.lastPeriodStart} onChange={(e) => updatePeriodDate('lastPeriodStart', e.target.value)} max={toLocalDateStr()} className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none" />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-plum-900 mb-2">Last Period End</label>
-                  <input type="date" value={editedProfile.lastPeriodEnd} onChange={(e) => setEditedProfile({...editedProfile, lastPeriodEnd: e.target.value})} min={editedProfile.lastPeriodStart} max={new Date().toISOString().split('T')[0]} className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none" />
+                  <input type="date" value={editedProfile.lastPeriodEnd} onChange={(e) => updatePeriodDate('lastPeriodEnd', e.target.value)} min={editedProfile.lastPeriodStart} max={toLocalDateStr()} className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none" />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-plum-900 mb-2">Average Cycle Length (days)</label>
@@ -1322,51 +1376,38 @@ const CycleApp = () => {
 
   // Cycle Calendar View
   const CycleView = () => {
-    // Generate full current cycle (Day 1 to Day cycleLength)
+    const { cycle: cycleLength, period: periodLength } = sanitiseLengths(
+      userData.profile.averageCycleLength,
+      userData.profile.averagePeriodLength
+    );
+    const phaseRanges = getPhaseRanges(cycleLength, periodLength);
+    const phaseKeys = {
+      'Menstrual': 'menstrual', 'Follicular': 'follicular', 'Ovulatory': 'ovulatory',
+      'Early Luteal': 'early-luteal', 'Late Luteal': 'late-luteal'
+    };
+    const legendColors = {
+      'Menstrual': '#7B4392', 'Follicular': '#FFDAB9', 'Ovulatory': '#E08C34',
+      'Early Luteal': '#E9D8E6', 'Late Luteal': '#D4B5D0'
+    };
+
+    // Generate the current predicted cycle (Day 1 to Day cycleLength). If several
+    // cycles have passed since the last logged period, roll forward to the one
+    // containing today.
     const getCurrentCycle = () => {
       const days = [];
-      const periodStart = new Date(userData.profile.lastPeriodStart);
-      const cycleLength = userData.profile.averageCycleLength;
-      const today = new Date();
-      
+      const todayStr = toLocalDateStr();
+      const daysSince = daysBetween(userData.profile.lastPeriodStart, todayStr);
+      const cyclesElapsed = Math.max(0, Math.floor(daysSince / cycleLength));
+      const cycleStartStr = addDays(userData.profile.lastPeriodStart, cyclesElapsed * cycleLength);
+
       for (let cycleDay = 1; cycleDay <= cycleLength; cycleDay++) {
-        const date = new Date(periodStart);
-        date.setDate(periodStart.getDate() + (cycleDay - 1));
-        
-        const dateStr = date.toISOString().split('T')[0];
-        const isToday = dateStr === today.toISOString().split('T')[0];
-        const isPast = date < today && !isToday;
+        const dateStr = addDays(cycleStartStr, cycleDay - 1);
+        const date = parseLocalDate(dateStr);
+        const isToday = dateStr === todayStr;
+        const isPast = dateStr < todayStr;
         const hasLog = userData?.dailyLogs?.[dateStr];
-        
-        let phase, phaseColor, phaseIcon, phaseName;
-        
-        if (cycleDay <= userData.profile.averagePeriodLength) {
-          phase = 'menstrual';
-          phaseName = 'Menstrual';
-          phaseColor = 'bg-[#7B4392]';
-          phaseIcon = '🌑';
-        } else if (cycleDay <= 13) {
-          phase = 'follicular';
-          phaseName = 'Follicular';
-          phaseColor = 'bg-[#FFDAB9]';
-          phaseIcon = '🌒';
-        } else if (cycleDay <= 16) {
-          phase = 'ovulatory';
-          phaseName = 'Ovulatory';
-          phaseColor = 'bg-[#E08C34]';
-          phaseIcon = '🌕';
-        } else if (cycleDay <= 23) {
-          phase = 'early-luteal';
-          phaseName = 'Early Luteal';
-          phaseColor = 'bg-[#E9D8E6]';
-          phaseIcon = '🌖';
-        } else {
-          phase = 'late-luteal';
-          phaseName = 'Late Luteal';
-          phaseColor = 'bg-[#D4B5D0]';
-          phaseIcon = '🌗';
-        }
-        
+        const { phase: phaseName } = getPhaseForCycleDay(cycleDay, cycleLength, periodLength);
+
         days.push({
           cycleDay,
           date,
@@ -1377,25 +1418,16 @@ const CycleApp = () => {
           isToday,
           isPast,
           hasLog,
-          phase,
+          phase: phaseKeys[phaseName],
           phaseName,
-          phaseColor,
-          phaseIcon
         });
       }
-      
+
       return days;
     };
-    
+
     const cycleDays = getCurrentCycle();
-    const _PhaseRanges = {
-      menstrual: { start: 1, end: userData.profile.averagePeriodLength },
-      follicular: { start: userData.profile.averagePeriodLength + 1, end: 13 },
-      ovulatory: { start: 14, end: 16 },
-      earlyLuteal: { start: 17, end: 23 },
-      lateLuteal: { start: 24, end: userData.profile.averageCycleLength }
-    };
-    
+
     return (
       <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
         {/* Header */}
@@ -1418,26 +1450,14 @@ const CycleApp = () => {
           <div className="bg-white rounded-2xl p-4 shadow-md border border-plum-100" style={{fontFamily: 'system-ui, -apple-system, sans-serif'}}>
             <h3 className="font-bold text-plum-900 mb-3 text-xs">Cycle Phases</h3>
             <div className="flex flex-wrap gap-3">
-              <div className="flex items-center space-x-2">
-                <div className="w-4 h-4 rounded" style={{backgroundColor: '#7B4392'}}></div>
-                <p className="text-[10px] text-plum-700">Menstrual (1-{userData.profile.averagePeriodLength})</p>
-              </div>
-              <div className="flex items-center space-x-2">
-                <div className="w-4 h-4 rounded" style={{backgroundColor: '#FFDAB9'}}></div>
-                <p className="text-[10px] text-plum-700">Follicular ({userData.profile.averagePeriodLength + 1}-13)</p>
-              </div>
-              <div className="flex items-center space-x-2">
-                <div className="w-4 h-4 rounded" style={{backgroundColor: '#E08C34'}}></div>
-                <p className="text-[10px] text-plum-700">Ovulatory (14-16)</p>
-              </div>
-              <div className="flex items-center space-x-2">
-                <div className="w-4 h-4 rounded" style={{backgroundColor: '#E9D8E6'}}></div>
-                <p className="text-[10px] text-plum-700">Early Luteal (17-23)</p>
-              </div>
-              <div className="flex items-center space-x-2">
-                <div className="w-4 h-4 rounded" style={{backgroundColor: '#D4B5D0'}}></div>
-                <p className="text-[10px] text-plum-700">Late Luteal (24-{userData.profile.averageCycleLength})</p>
-              </div>
+              {PHASE_ORDER.filter((p) => phaseRanges[p].start <= phaseRanges[p].end).map((p) => (
+                <div key={p} className="flex items-center space-x-2">
+                  <div className="w-4 h-4 rounded" style={{backgroundColor: legendColors[p]}}></div>
+                  <p className="text-[10px] text-plum-700">
+                    {p} ({phaseRanges[p].start}{phaseRanges[p].end > phaseRanges[p].start ? `-${phaseRanges[p].end}` : ''})
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -1525,7 +1545,7 @@ const CycleApp = () => {
   // Today View
   const TodayView = () => {
     const phaseInfo = calculatePhase();
-    const today = new Date().toISOString().split('T')[0];
+    const today = toLocalDateStr();
     const todayData = userData?.dailyLogs?.[today];
     const guidance = phaseInfo ? getGuidance(phaseInfo.phase, todayData) : null;
     
@@ -1599,7 +1619,7 @@ const CycleApp = () => {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-white/80 text-sm font-medium">Day {phaseInfo.cycleDay} of {userData.profile.averageCycleLength}</p>
+                  <p className="text-white/80 text-sm font-medium">Day {phaseInfo.cycleDay} of {phaseInfo.cycleLength}</p>
                   <h2 className="text-4xl font-bold mt-1">{phaseInfo.phase} Phase</h2>
                   <p className="text-white/90 mt-2">Day {phaseInfo.phaseDay} of this phase</p>
                 </div>
@@ -1691,9 +1711,14 @@ const CycleApp = () => {
     </div>
   );
 
+  // Phase day ranges for this user's cycle (Learn tab labels)
+  const userPhaseRanges = userData?.profile
+    ? getPhaseRanges(userData.profile.averageCycleLength, userData.profile.averagePeriodLength)
+    : getPhaseRanges(DEFAULT_CYCLE_LENGTH, DEFAULT_PERIOD_LENGTH);
+
   // Learn landing page
   const LearnView = () => {
-    const phases = ['Menstrual', 'Follicular', 'Ovulatory', 'Early Luteal', 'Late Luteal'];
+    const phases = PHASE_ORDER;
 
     return (
       <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-28" style={{fontFamily: 'Lexend, sans-serif'}}>
@@ -1732,7 +1757,7 @@ const CycleApp = () => {
                       <div className="flex-1">
                         <h3 className="text-lg font-bold text-plum-900">{guide.title}</h3>
                         <p className="text-sm text-peach-600 font-medium">{guide.subtitle}</p>
-                        <p className="text-xs text-plum-400 mt-1">{guide.days}</p>
+                        <p className="text-xs text-plum-400 mt-1">{formatPhaseRange(userPhaseRanges[phaseName])}</p>
                       </div>
                     </div>
                     <span className="text-plum-400 text-xl ml-2">›</span>
@@ -1786,7 +1811,7 @@ const CycleApp = () => {
           <div className={`bg-gradient-to-r ${guide.color} rounded-3xl p-8 text-white shadow-xl`}>
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-white/80 text-sm font-medium">{guide.days}</p>
+                <p className="text-white/80 text-sm font-medium">{formatPhaseRange(userPhaseRanges[learnPhase])}</p>
                 <h2 className="text-3xl font-bold mt-1">{guide.title}</h2>
                 <p className="text-white/90 mt-1 text-lg">{guide.subtitle}</p>
               </div>
