@@ -27,7 +27,8 @@ Miriam is a menstrual cycle tracking and guidance app. It's a single-page React 
 - **Cycle phases**: Menstrual, Follicular, Ovulatory, Early Luteal, Late Luteal — calculated from last period start date and average cycle length
 - **Phase calculation** (`calculatePhase`): Computes current cycle day and maps it to a phase with associated color gradient
 - **Guidance system** (`getGuidance`): Returns phase-specific advice (training, nutrition, energy, fasting) that adjusts based on the unsaved check-in (low sleep, stress, low energy, low mood)
-- **Phase guides** (`phaseGuides`): Detailed educational content for each phase shown in the Learn tab
+- **Phase guides** (`phaseGuides`): Detailed educational content for each phase shown in the Learn tab. Section `summary`/`details` must reflect current research and clinical guidance (say when evidence is limited or mixed); TCM/Ayurveda content goes only in a section's `traditional` field, which renders under a "Traditional perspectives" label. Red-flag symptoms go in `seeADoctor`; general ones in `GENERAL_DOCTOR_SIGNS`; references in `SOURCES` (shown on the About page)
+- **Cycle status** (`getCycleStatus`): `on-track`, `late` (up to `MAX_DAYS_LATE` past the predicted cycle; stays Late Luteal) or `estimated` (no period logged for longer; rolls forward and is labelled as an estimate)
 
 ### Views (all inline components in MiriamApp.jsx)
 

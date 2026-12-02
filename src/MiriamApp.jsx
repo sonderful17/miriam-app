@@ -89,6 +89,42 @@ const getPhaseForCycleDay = (cycleDay, cycleLength, periodLength) => {
 const formatPhaseRange = ({ start, end }) =>
   start > end ? 'none this cycle' : start === end ? `Day ${start}` : `Days ${start}–${end}`;
 
+// Where today sits relative to the last logged period. Three states:
+//  - 'on-track':  within the predicted cycle
+//  - 'late':      past the predicted cycle by up to MAX_DAYS_LATE days. The
+//                 cycle is treated as running long (still Late Luteal), rather
+//                 than silently wrapping into a new predicted cycle.
+//  - 'estimated': later than that, so a period probably wasn't logged. Roll
+//                 forward to a predicted cycle and label it as an estimate.
+const MAX_DAYS_LATE = 14;
+
+const getCycleStatus = (profile, todayStr = toLocalDateStr()) => {
+  const { cycle, period } = sanitiseLengths(profile.averageCycleLength, profile.averagePeriodLength);
+  const daysSince = daysBetween(profile.lastPeriodStart, todayStr);
+  const daysLate = daysSince - cycle; // 0 = due today, >0 = late
+  const expectedDate = addDays(profile.lastPeriodStart, cycle);
+
+  if (daysLate >= 0 && daysLate <= MAX_DAYS_LATE) {
+    const cycleDay = daysSince + 1;
+    const { phaseDay } = getPhaseForCycleDay(cycleDay, cycle, period);
+    return {
+      status: 'late', cycle, period, cycleDay, phase: 'Late Luteal', phaseDay,
+      daysLate, expectedDate, cycleStart: profile.lastPeriodStart, daysShown: cycleDay,
+    };
+  }
+
+  // Positive modulo, so a start date in the future can't produce a negative day
+  const cycleDay = (((daysSince % cycle) + cycle) % cycle) + 1;
+  const { phase, phaseDay } = getPhaseForCycleDay(cycleDay, cycle, period);
+  return {
+    status: daysLate > MAX_DAYS_LATE ? 'estimated' : 'on-track',
+    cycle, period, cycleDay, phase, phaseDay, daysLate, expectedDate,
+    cycleStart: addDays(todayStr, -(cycleDay - 1)), daysShown: cycle,
+  };
+};
+
+const pluralDays = (n) => `${n} day${n === 1 ? '' : 's'}`;
+
 // Period length in days from inclusive start/end dates, or null if unusable
 const periodLengthFromDates = (startStr, endStr) => {
   if (!startStr || !endStr) return null;
@@ -249,10 +285,8 @@ const PeriodTracker = ({ userData, onUpdate }) => {
 
   const history = getHistory(userData);
   const latest = history[history.length - 1];
-  const { cycle } = sanitiseLengths(userData.profile.averageCycleLength, userData.profile.averagePeriodLength);
+  const { status, daysLate, expectedDate: expected } = getCycleStatus(userData.profile, today);
   const daysSinceStart = daysBetween(latest.start, today);
-  const expected = addDays(latest.start, cycle);
-  const isLate = daysSinceStart >= cycle;
   const canLogEnd = !latest.end && daysSinceStart >= 0 && daysSinceStart <= 13;
   const canLogStart = latest.start < today;
 
@@ -272,10 +306,22 @@ const PeriodTracker = ({ userData, onUpdate }) => {
       <p className="text-sm text-plum-700">
         {canLogEnd
           ? `Period started ${formatShortDate(latest.start)}. Let Miriam know when it ends.`
-          : isLate
-            ? `Your period was expected around ${formatShortDate(expected)}. If it has started, log it here so Miriam stays on track.`
-            : `Next period expected around ${formatShortDate(expected)}.`}
+          : status === 'late'
+            ? `Your period was expected around ${formatShortDate(expected)}. Cycles often vary by a few days. If it has started, log it here so Miriam stays on track.`
+            : status === 'estimated'
+              ? `No period logged since ${formatShortDate(latest.start)}. Log your latest period to bring Miriam back on track.`
+              : `Next period expected around ${formatShortDate(expected)}.`}
       </p>
+      {!canLogEnd && status === 'late' && daysLate >= 7 && (
+        <p className="text-sm text-plum-700 bg-peach-50 border border-peach-200 rounded-xl p-3">
+          If your period is a week or more late and you could be pregnant, a pregnancy test can tell you.
+        </p>
+      )}
+      {!canLogEnd && daysSinceStart >= 90 && (
+        <p className="text-sm text-plum-700 bg-peach-50 border border-peach-200 rounded-xl p-3">
+          If you really haven't had a period for 3 months or more and you aren't pregnant, talk to a doctor. Missed periods can have many treatable causes.
+        </p>
+      )}
 
       {mode ? (
         <div className="bg-plum-50 rounded-xl p-4 border border-plum-200 space-y-3">
@@ -317,6 +363,50 @@ const PeriodTracker = ({ userData, onUpdate }) => {
     </div>
   );
 };
+
+// --- Medical guidance and sources ---------------------------------------------
+// General red flags, based on ACOG / AAFP patient guidance. Phase-specific ones
+// live in phaseGuides[...].seeADoctor.
+const GENERAL_DOCTOR_SIGNS = [
+  'Periods so heavy you soak through a pad or tampon every hour for several hours, or that last more than 7 days',
+  'Period pain that stops you doing everyday things, or isn\'t helped by pain relievers',
+  'Cycles that are regularly shorter than 21 days or longer than 35 days (for adults)',
+  'No period for 3 months or more when you aren\'t pregnant',
+  'Bleeding between periods or after sex',
+  'PMS that seriously affects your work, relationships or daily life every month',
+];
+
+const CRISIS_NOTE = 'If you ever have thoughts of harming yourself, contact a doctor straight away, or call your local emergency number or a crisis line.';
+
+const SOURCES = [
+  { label: 'Colenso-Semple et al. (2023). Menstrual cycle phase and strength training: an umbrella review. Frontiers in Sports and Active Living', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC10076834' },
+  { label: 'Jang et al. (2025). Menstrual cycle effects on cognitive performance: a meta-analysis. PLOS ONE', url: 'https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11913300/' },
+  { label: 'Benton et al. (2020). Effect of the menstrual cycle on resting metabolism: a meta-analysis. PLOS ONE', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC7357764' },
+  { label: 'Effect of the menstrual cycle on energy intake: a meta-analysis (2025). Nutrition Reviews', url: 'https://pubmed.ncbi.nlm.nih.gov/39008822/' },
+  { label: 'Bull et al. (2019). Real-world menstrual cycle characteristics of more than 600,000 cycles. npj Digital Medicine', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC6710244' },
+  { label: 'ACOG. Premenstrual Syndrome (PMS) patient FAQ', url: 'https://www.acog.org/womens-health/faqs/premenstrual-syndrome' },
+  { label: 'ACOG. Heavy Menstrual Bleeding patient FAQ', url: 'https://www.acog.org/womens-health/faqs/heavy-menstrual-bleeding' },
+  { label: 'AAFP (2021). Dysmenorrhea: rapid evidence review. American Family Physician', url: 'https://www.aafp.org/pubs/afp/issues/2021/0800/p164.html' },
+  { label: 'NIH Office of Dietary Supplements. Iron fact sheet', url: 'https://ods.od.nih.gov/factsheets/Iron-Consumer/' },
+];
+
+const SeeADoctorCard = ({ title = 'When to talk to a doctor', items, footer }) => (
+  <div className="bg-white rounded-3xl p-6 shadow-md border-2 border-peach-300">
+    <h3 className="text-lg font-bold text-plum-900 mb-3">{title}</h3>
+    <ul className="space-y-2 text-sm text-plum-700 leading-relaxed list-disc pl-5">
+      {items.map((item) => <li key={item}>{item}</li>)}
+    </ul>
+    {footer && <p className="text-sm text-plum-700 leading-relaxed mt-3">{footer}</p>}
+  </div>
+);
+
+const TraditionalPerspective = ({ text }) => (
+  <div className="bg-white rounded-xl p-3 border border-dashed border-plum-300 space-y-1">
+    <p className="text-xs font-semibold uppercase tracking-wide text-plum-500">Traditional perspectives</p>
+    <p className="text-xs text-plum-500 italic">From Traditional Chinese Medicine (TCM) and Ayurveda. These are traditional practices, not scientific evidence.</p>
+    <p className="text-sm text-plum-700 leading-relaxed whitespace-pre-line">{text}</p>
+  </div>
+);
 
 const CHECK_IN_OPTIONS = [
   { key: 'lowSleep', label: 'Slept badly' },
@@ -377,154 +467,124 @@ const CycleApp = () => {
   const calculatePhase = () => {
     if (!userData?.profile?.lastPeriodStart) return null;
     
-    const { cycle, period } = sanitiseLengths(
-      userData.profile.averageCycleLength,
-      userData.profile.averagePeriodLength
-    );
-    const daysSincePeriod = daysBetween(userData.profile.lastPeriodStart, toLocalDateStr());
-    // Positive modulo, so a start date in the future can't produce a negative day
-    const cycleDay = (((daysSincePeriod % cycle) + cycle) % cycle) + 1;
-
-    const { phase, phaseDay } = getPhaseForCycleDay(cycleDay, cycle, period);
-    const phaseColor = phaseGuides[phase].color;
-
-    return { phase, cycleDay, phaseDay, phaseColor, cycleLength: cycle };
+    const status = getCycleStatus(userData.profile);
+    return { ...status, phaseColor: phaseGuides[status.phase].color, cycleLength: status.cycle };
   };
 
   // Get guidance based on phase and today's (unsaved) check-in:
   // checkIn = { lowSleep, stressed, lowEnergy, lowMood } booleans
   const getGuidance = (phase, checkIn = {}) => {
+    // Today-tab guidance. "science" is what the evidence supports; where the
+    // research is thin or mixed, say so rather than overstating it.
     const baseGuidance = {
       'Menstrual': {
         training: {
-          message: 'Gentle movement, yoga, or walks. Honour your body\'s need for rest.',
-          science: 'During menstruation, progesterone and estrogen are at their lowest. Energy levels naturally dip, and your body is focused on shedding the uterine lining.',
-          suggestions: ['Restorative yoga', 'Walking', 'Gentle stretching', 'Rest days']
+          message: 'Gentle movement, or rest if you need it. Many people find light exercise eases cramps.',
+          science: 'Estrogen and progesterone are at their lowest. Research hasn\'t found that this phase reliably lowers strength or fitness, but cramps, heavy bleeding and tiredness can make training feel harder. Regular exercise is one of the things doctors recommend for period pain.',
+          suggestions: ['Walking', 'Yoga or stretching', 'Easy swim or cycle', 'Rest days', 'Usual training if you feel good']
         },
         nutrition: {
-          message: 'Iron-rich foods and anti-inflammatory meals. Warming soups and stews.',
-          science: 'You\'re losing iron through menstruation. Anti-inflammatory foods help reduce prostaglandins that cause cramping.',
-          suggestions: ['Leafy greens', 'Red meat or lentils', 'Ginger tea', 'Turmeric', 'Bone broth']
+          message: 'Iron-rich foods and warming, easy meals.',
+          science: 'You lose iron in menstrual blood, and menstruating adults need about 18 mg a day. Iron from plant foods is absorbed better alongside vitamin C, such as citrus, peppers or berries.',
+          suggestions: ['Lentils and beans', 'Red meat or fish', 'Leafy greens', 'Fortified cereal', 'Add a vitamin C food']
         },
         energy: {
-          message: 'Rest is productive. Low social energy is natural, say no without guilt or keep it close',
-          science: 'Low hormone levels can affect mood and energy. This is a natural time for introspection and rest.',
-          suggestions: ['Journal', 'Light social activities', 'Early bedtime', 'Self compassion']
+          message: 'If your energy is low, it\'s okay to keep plans light and say no without guilt. Rest can be productive too.',
+          science: 'Many people feel tired or flat during their period, often because of cramps, poor sleep or blood loss. How you feel is the best guide.',
+          suggestions: ['Early night', 'Heat pack', 'Low-key plans', 'Journal']
         },
         fasting: {
-          message: 'Nourishment first, your body needs the fuel',
-          science: 'Your body needs consistent fuel during menstruation. Not eating can trigger cortisol release when energy is already low.',
-          suggestions: ['Eat when hungry', 'Focus on nourishment']
+          message: 'Eat regularly and focus on nourishment.',
+          science: 'Regular meals can help if you feel tired or crampy, not eating can trigger cortisol release if energy is already low.',
+          suggestions: ['Eat when hungry', 'Regular meals', 'Stay hydrated']
         }
       },
       'Follicular': {
         training: {
-          message: 'Perfect time for strength training and HIIT. Your body is primed for power!',
-          science: 'Rising estrogen improves insulin sensitivity, muscle protein synthesis, and pain tolerance. You recover faster and build strength more efficiently.',
-          suggestions: ['Heavy lifts', 'HIIT', 'New PRs', 'Pushing feels good']
+          message: 'Energy often rises after your period. If you feel good, it\'s a nice time to push or try something new.',
+          science: 'Estrogen rises through this phase and some people feel stronger and more energetic. Insulin sensitivity, muscle protein synthesis, and pain tolerance improve. You recover faster and build strength more efficiently.',
+          suggestions: ['Strength training', 'Intervals', 'Try a new class', 'Progress your lifts if it feels good']
         },
         nutrition: {
-          message: 'Higher whole carbs with lean protein. Fiber-rich foods support rising energy and your digestion is strong.',
-          science: 'Estrogen enhances carbohydrate metabolism. Your body efficiently uses carbs for energy and muscle building.',
-          suggestions: ['Kimchi & Kefir', 'Sweet potatoes', 'Chicken, Fish', 'Summer Rolls', 'steamed']
+          message: 'Balanced meals with whole carbs, protein and plenty of vegetables.',
+          science: 'A balanced diet with enough carbohydrate and protein supports whatever training you\'re doing.',
+          suggestions: ['Whole grains', 'Sweet potatoes', 'Chicken, fish, tofu or eggs', 'Fermented foods', 'Colourful vegetables']
         },
         energy: {
-          message: 'Rising energy and optimism. Great time for social activities and new projects.',
-          science: 'Estrogen increases serotonin and dopamine production, boosting mood, motivation, and cognitive function.',
-          suggestions: ['Start new projects', 'Social events', 'Dating', 'Networking']
+          message: 'Many people feel more upbeat and sociable as estrogen rises.',
+          science: 'Estrogen affects brain chemicals linked to mood, and some people notice they feel brighter in this phase.',
+          suggestions: ['Social plans', 'Start something new', 'Get outside']
         },
         fasting: {
-          message: 'Do what feels good to you, listen to your body.',
-          science: 'Higher estrogen improves insulin sensitivity so fasting is tolerated, but pay attention to hunger cues.',
-          suggestions: ['Listen to your body', 'Nourish your activity']
+          message: 'Eat in the way that suits you, and listen to your hunger.',
+          science: 'Many people find their appetite is lower before ovulation, so you may not feel as hungry.',
+          suggestions: ['Listen to your body', 'Fuel your training']
         }
       },
       'Ovulatory': {
         training: {
-          message: 'High intensity workouts and group classes. Peak performance window!',
-          science: 'Estrogen peaks and testosterone rises. Pain tolerance is highest, and you have maximum strength and endurance.',
-          suggestions: ['I can do anything', 'HIIT', 'Group fitness', 'Compete with yourself']
+          message: 'Train hard if you feel good but take your warm-up seriously.',
+          science: 'Estrogen peaks just before ovulation and testosterone rises slightly. Some studies link higher estrogen around this time to looser ligaments and a higher risk of knee (ACL) injury.',
+          suggestions: ['Strength training', 'Group classes', 'Thorough warm-up', 'Landing and agility drills']
         },
         nutrition: {
-          message: 'Fibre and antioxidants. Your digestion is strong. Enjoy raw veggies!',
-          science: 'Estrogen supports gut motility and metabolism. Your body handles fibre and raw foods easily.',
-          suggestions: ['Fatty fish', 'Berries', 'Colourful vegetables', 'Nuts and seeds', 'Whole grains']
+          message: 'Fibre-rich foods, colourful vegetables and healthy fats.',
+          science: 'Progesterone increases appetite and shifts metabolism. You may feel hungrier and healthy-eating advice applies here: fibre, fruit and vegetables, and omega-3 fats from oily fish, walnuts or flax.',
+          suggestions: ['Oily fish', 'Berries', 'Dark chocolate', 'Nuts and seeds', 'Whole grains']
         },
         energy: {
-          message: 'Peak social energy! Schedule important meetings and social events now.',
-          science: 'Peak estrogen enhances communication skills, confidence, and emotional connection. You\'re at your most charismatic and pheromones are strong.',
-          suggestions: ['Networking events', 'Social gatherings', 'Safe sex', 'Dating', 'Public speaking']
+          message: 'Some people feel their most social and confident around ovulation.',
+          science: 'Libido often rises around ovulation, and some people feel more outgoing. ',
+          suggestions: ['Social plans', 'Date night', 'Time outdoors']
         },
         fasting: {
-          message: 'Flexible, your insulin sensitivity is optimal.',
-          science: 'Peak estrogen optimises metabolic flexibility. You can fast or eat more freely.',
-          suggestions: ['Intuitive eating', 'Any window works']
-        }
-      },
-      'Luteal': {
-        training: {
-          message: 'Moderate intensity movement, pilates, swimming, or steady cardio work well.',
-          science: 'Progesterone rises, which can increase body temperature and reduce exercise tolerance. Focus on sustainable movement.',
-          suggestions: ['Pilates', 'Swimming', 'Moderate cardio', 'Strength maintenance']
-        },
-        nutrition: {
-          message: 'Complex carbs and magnesium-rich foods. Honour cravings mindfully.',
-          science: 'Progesterone increases appetite and shifts metabolism. Your body needs more calories (about 100-300 more per day).',
-          suggestions: ['Oatmeal', 'Dark chocolate', 'Pumpkin seeds', 'Bananas', 'Whole grains']
-        },
-        energy: {
-          message: 'Energy gradually declines. Focus on completing tasks and nesting.',
-          science: 'Progesterone has a calming, sedating effect. This is natural preparation for your period or potential pregnancy.',
-          suggestions: ['Finish projects', 'Home organisation', 'Cozy activities', 'Self-care']
-        },
-        fasting: {
-          message: 'Listen to hunger cues. Your body may need more frequent nourishment.',
+          message: 'Eat in the way that suits you.',
           science: 'Progesterone increases appetite and metabolic rate. Fasting can trigger stress hormones and worsen PMS.',
-          suggestions: ['Shorter windows', 'Eat regularly', 'Honour hunger']
+          suggestions: ['Intuitive eating', 'Listen to hunger cues']
         }
       },
       'Early Luteal': {
         training: {
-          message: 'Moderate intensity works well. Pilates, swimming, barre, or steady cardio.',
-          science: 'Progesterone rises and body temperature increases slightly. You can still train well, but recovery takes a bit longer than follicular phase.',
-          suggestions: ['Pilates', 'Swimming', 'Moderate strength training', 'Steady cardio']
+          message: 'Training can carry on as normal. You may feel warmer, so drink plenty of water in the heat.',
+          science: 'After ovulation, progesterone rises and your body temperature goes up by about 0.3–0.5°C. Some people find hard sessions feel tougher, especially in hot conditions, but research hasn\'t found consistent drops in strength or performance.',
+          suggestions: ['Strength training', 'Steady cardio', 'Pilates', 'Swimming', 'Extra water in the heat']
         },
         nutrition: {
-          message: 'Complex carbs with protein. Your appetite is increasing which is normal.',
-          science: 'Metabolic rate rises by 100-300 calories per day. Your body genuinely needs more food as progesterone increases.',
-          suggestions: ['Whole grains', 'Potatoes', 'Salmon', 'Spinach', 'Nut butters']
+          message: 'Your appetite may increase, which is normal. Build meals around protein, whole carbs and vegetables.',
+          science: 'Studies suggest people eat around 170 calories a day more on average in the luteal phase, and resting metabolism may rise slightly, though results vary. Eat to your hunger and listen to your body.',
+          suggestions: ['Whole grains', 'Potatoes', 'Salmon or tofu', 'Leafy greens', 'Nut butters']
         },
         energy: {
-          message: 'Productive energy for completing tasks. Good time to finish what you started.',
-          science: 'Progesterone has a calming effect that can feel centring and focused. Less sparkle than ovulation, but steady.',
-          suggestions: ['Finish projects', 'Admin work', 'Organising', 'Small social gatherings']
+          message: 'A good time to keep things steady and finish what you started.',
+          science: 'Some people find progesterone calming, while others notice little difference. Energy and mood in this phase vary a lot between people.',
+          suggestions: ['Finish projects', 'Organising', 'Small gatherings']
         },
         fasting: {
-          message: 'Your body needs more fuel as metabolism rises.',
-          science: 'Progesterone increases metabolic rate and appetite. Not honouring hunger may not feel comfortable.',
-          suggestions: ['Listen to hunger', 'Eat regularly']
+          message: 'Eat regularly and honour your hunger.',
+          science: 'Appetite often increases after ovulation. There\'s little research on fasting by cycle phase, so if you\'re hungry, eat.',
+          suggestions: ['Listen to hunger', 'Regular meals']
         }
       },
       'Late Luteal': {
         training: {
-          message: 'Gentle movement - walking, stretching, restorative yoga. Rest is productive.',
-          science: 'Progesterone drops sharply, which can affect energy and mood. Your body is preparing for menstruation. Intense training adds stress.',
-          suggestions: ['Walking', 'Yin yoga', 'Stretching', 'Rest days']
+          message: 'Keep moving if you can. Regular aerobic exercise is one of the best-supported ways to ease PMS.',
+          science: 'Estrogen and progesterone fall before your period, and many people get premenstrual symptoms (PMS). ACOG, the US body for obstetricians and gynaecologists, recommends regular aerobic exercise to ease PMS, including tiredness and low mood. Lighter sessions or rest days are fine too.',
+          suggestions: ['Brisk walking', 'Cycling', 'Swimming', 'Yoga', 'Rest if you need it']
         },
         nutrition: {
-          message: 'Magnesium-rich foods, complex carbs, and honouring cravings. You need MORE food, not less.',
-          science: 'Serotonin drops with declining hormones, triggering carb cravings. Your metabolic rate is still elevated. Restricting food worsens PMS significantly.',
-          suggestions: ['Chickpeas', 'Dates', 'Grounding foods', 'Nothing cold', 'Dark chocolate', 'Satisfying meals']
+          message: 'Complex carbs and calcium-rich foods, with less salt, sugar, caffeine and alcohol.',
+          science: 'Additional calcium may help some people with PMS symptoms. Restriction generally worsens PMS.',
+          suggestions: ['Oats', 'Yogurt or fortified milk', 'Leafy greens', 'Chickpeas', 'Dark chocolate in moderation']
         },
         energy: {
-          message: 'Low energy and irritability are normal. PMS is real. Be gentle with yourself.',
-          science: 'Sharp hormone drops affect neurotransmitters. Your tolerance for stress decreases biologically.',
-          suggestions: ['Say no to obligations', 'Rest', 'Solo time', 'Gentle self-care', 'Early bedtime']
+          message: 'Irritability, low mood and tiredness are common before your period. Be gentle with yourself.',
+          science: 'Falling hormones are linked to PMS symptoms like mood swings, irritability and tiredness, and most people who menstruate notice some of them. If symptoms seriously affect your life each month, talk to a doctor: it could be PMDD, which is treatable.',
+          suggestions: ['Early night', 'Say no to extra plans', 'Time outside', 'Talk to someone you trust']
         },
         fasting: {
-          message: 'Eat regularly to stabilise mood, blood sugar and energy.',
-          science: 'Fasting triggers cortisol release. With hormones already dropping, this compounds stress and worsens PMS dramatically.',
-          suggestions: ['Eat when hungry', 'Regular meals', 'Nourishment first', 'No fasting']
+          message: 'Eat regular meals to help keep your energy and mood steady.',
+          science: 'Long gaps between meals can leave you tired and irritable, which may add to PMS. There\'s little research on fasting by cycle phase, but regular meals with complex carbs are part of standard PMS advice.',
+          suggestions: ['Regular meals', 'Protein with complex carbs', 'Eat when hungry']
         }
       }
     };
@@ -599,7 +659,12 @@ const CycleApp = () => {
     return adjusted;
   };
 
-  // Phase guide content for Learn tab
+  // Phase guide content for Learn tab.
+  // - summary/details: what current research and clinical guidance support.
+  //   Where evidence is limited or mixed, say so.
+  // - traditional: Traditional Chinese Medicine / Ayurveda perspectives, shown
+  //   under a separate "Traditional perspectives" label, never as science.
+  // - seeADoctor: red-flag symptoms shown in a "When to talk to a doctor" card.
   const phaseGuides = {
     Menstrual: {
       title: 'Menstrual Phase',
@@ -607,45 +672,54 @@ const CycleApp = () => {
       icon: 'new',
       color: 'from-plum-900 to-plum-800',
       cardBg: 'bg-gradient-to-br from-plum-100 to-plum-200',
-      overview: 'Estrogen and progesterone drop to their lowest levels, triggering menstruation. Your body sheds the uterine lining built up during the previous cycle. Your basal metabolic rate is at its lowest point.',
+      overview: 'Day 1 is the first day of bleeding. Estrogen and progesterone are at their lowest, and the lining of the uterus is shed. Bleeding usually lasts between 2 and 7 days.',
       sections: [
         {
           title: 'How You Might Feel',
-          summary: '• Lower energy and need for rest\n• Inward, reflective mood\n• Possible cramping, lower back pain, headaches\n• Less social energy\n• Relief once bleeding starts',
-          details: 'Low hormone levels affect neurotransmitter production (serotonin, dopamine). Prostaglandins cause uterine contractions, which can trigger cramping and inflammation throughout the body.',
+          summary: '• Lower energy and a need for rest\n• Cramps, lower back pain or headaches\n• A more inward mood\n• Relief once bleeding starts, if PMS was rough',
+          details: 'Cramps are caused by prostaglandins, chemicals that make the uterus contract. Headaches can be triggered by the drop in estrogen, especially in people who get migraines.\n\nResearch hasn\'t found reliable changes in memory or attention during your period, but pain and poor sleep can leave you feeling foggy.',
         },
         {
           title: 'Training & Movement',
-          summary: 'What works well: Gentle yoga (restorative or yin), walking in nature, stretching and mobility work, light swimming, or complete rest.\n\nApproach carefully: High-intensity exercise, heavy lifting, long endurance efforts.',
-          details: 'Pain tolerance is lower, core temperature is lower, overall energy is reduced, and inflammation may be elevated if cramping is present.\n\nTCM views this as the "Blood phase" — your body is releasing and cleansing. Gentle movement helps Qi circulate without depleting it. Ayurveda notes Vata is dominant — you need grounding, not depletion.\n\nMany people find movement helps cramping (endorphins are natural pain relievers), but pushing too hard backfires. Listen to your body.',
-          suggestions: ['Restorative yoga', 'Walking in nature', 'Stretching', 'Light swimming', 'Rest days'],
+          summary: 'What works well: whatever feels manageable. Walking, yoga, stretching, swimming, or your usual training if you feel good.\n\nRest days are fine too.',
+          details: 'Reviews of the research haven\'t found that strength or fitness reliably drop during your period. What changes for many people is how they feel: cramps, heavy bleeding and tiredness can make training harder.\n\nRegular exercise is one of the things doctors recommend for period pain, and many people find gentle movement helps on the day.',
+          traditional: 'TCM views this as the "Blood phase", when the body is releasing. Gentle movement is thought to help Qi circulate without depleting it.\n\nAyurveda sees Vata as dominant, so the emphasis is on grounding rather than depletion.',
+          suggestions: ['Walking', 'Restorative yoga', 'Stretching', 'Light swimming', 'Rest days'],
         },
         {
           title: 'Nutrition',
-          summary: 'Prioritise: Iron-rich foods (red meat, lentils, dark leafy greens, pumpkin seeds), anti-inflammatory foods (ginger, turmeric, fatty fish, berries), magnesium (dark chocolate, almonds, avocado), and warming, easy-to-digest meals.',
-          details: 'You\'re losing iron through bleeding, especially if flow is heavy. Inflammation may be elevated and digestive capacity may be lower.\n\nConsider limiting caffeine (can worsen cramping), high-sodium processed foods (increases bloating), and alcohol (affects hormone clearance).\n\nTCM recommends building Blood with bone broth, red dates, goji berries, and warming foods. Ayurveda suggests Vata-calming foods: warm, moist, grounding — cooked grains, root vegetables, ghee.',
-          suggestions: ['Leafy greens', 'Ginger tea', 'Bone broth', 'Dark chocolate', 'Warming soups'],
+          summary: 'Prioritise: iron-rich foods (red meat, fish, lentils, beans, leafy greens, fortified cereals), a vitamin C food alongside plant iron, and warming, easy meals.',
+          details: 'Menstruating adults need about 18 mg of iron a day, more than men or people after menopause, and heavy periods are a common cause of low iron. Iron from plant foods is absorbed better with vitamin C, and less well with tea or coffee at the same meal.\n\nIf you often feel exhausted, dizzy or short of breath, ask a doctor about checking your iron levels.',
+          traditional: 'TCM recommends building Blood with bone broth, red dates, goji berries and warming foods, and avoiding cold, raw foods.\n\nAyurveda suggests Vata-calming foods: warm, moist and grounding, such as cooked grains, root vegetables and ghee.',
+          suggestions: ['Lentils', 'Leafy greens', 'Red meat or fish', 'Citrus or peppers', 'Warming soups'],
+        },
+        {
+          title: 'Easing Period Pain',
+          summary: '• Anti-inflammatory pain relievers (ibuprofen or naproxen), taken when pain or bleeding starts\n• A heat pack or warm bath\n• Regular exercise through the month\n• Rest when you need it',
+          details: 'Anti-inflammatory pain relievers (NSAIDs) work by lowering prostaglandins, and doctors recommend them as the first thing to try for period pain. Check the label or ask a pharmacist if you have stomach problems, asthma or other health conditions. Hormonal contraception is another option a doctor may suggest.\n\nPain that stops you doing everyday things, or doesn\'t improve with pain relievers, is worth getting checked. It can be a sign of a condition like endometriosis.',
         },
         {
           title: 'Energy & Social',
-          summary: '• Saying no to social obligations without guilt\n• Journaling, creative reflection\n• Cozy, low-key activities\n• Time alone or with very close friends\n• Early bedtimes\n• Gentle self-compassion',
-          details: 'Low estrogen means lower serotonin and dopamine. Your body\'s natural rhythm is inviting introspection and rest. This is your body\'s natural time to reflect, process, and restore.',
+          summary: '• Saying no to social plans without guilt\n• Journaling or creative reflection\n• Cozy, low-key activities\n• Time alone or with close friends\n• Early bedtimes\n• Gentle self-compassion',
+          details: 'Many people feel more inward or tired during their period. It\'s a reasonable time to keep plans light, but there\'s no need to cancel things if you feel fine.',
         },
         {
           title: 'Meal Timing',
-          summary: '• Eat when hungry — honour your body\'s signals\n• Regular meals may help stabilise energy and mood\n• Focus on nourishment, not restriction',
-          details: 'Your body needs consistent fuel. Blood sugar regulation may be more challenging with low hormones. Fasting can trigger cortisol release when your body is already depleted.',
-        },
-        {
-          title: 'Common Experiences',
-          summary: '• Cramping from prostaglandins\n• Heavy first day (the body\'s "big release")\n• Lower back pain\n• Headaches from estrogen withdrawal\n• Brain fog\n• Relief/release once bleeding starts',
-          details: 'Cramping: Magnesium, heat, gentle movement, and anti-inflammatory foods help. Headaches: Estrogen withdrawal can trigger migraines in susceptible people. Brain fog: Lower hormones can temporarily affect cognitive function. Many people feel emotional or physical relief once bleeding starts, especially if PMS was intense.',
+          summary: '• Eat when hungry\n• Regular meals can help if you feel tired or crampy\n• Focus on nourishment, not restriction',
+          details: 'There\'s very little research on fasting at different points in the cycle. What is well established is that eating too little overall, especially alongside lots of exercise, can disrupt your periods.',
         },
       ],
+      seeADoctor: [
+        'Bleeding that soaks through a pad or tampon every hour for several hours in a row',
+        'Passing clots larger than about 2.5 cm (1 inch)',
+        'A period that lasts more than 7 days',
+        'Pain that stops you doing everyday things, or isn\'t helped by pain relievers',
+        'Feeling very tired, dizzy or short of breath, which can be signs of low iron',
+      ],
       keyTakeaways: [
-        'Rest is productive, your body is doing important work',
-        'Iron-rich and anti-inflammatory foods support recovery',
-        'Gentle movement helps, but pushing too hard backfires',
+        'Rest is fine, and gentle movement may ease cramps',
+        'Iron-rich foods help replace what you lose',
+        'Period pain that disrupts your daily life is worth getting checked',
       ],
     },
     Follicular: {
@@ -654,51 +728,47 @@ const CycleApp = () => {
       icon: 'waxingCrescent',
       color: 'from-peach-300 to-peach-400',
       cardBg: 'bg-gradient-to-br from-peach-50 to-peach-100',
-      overview: 'Estrogen rises steadily from low to moderate-high levels. FSH causes several ovarian follicles to mature. Rising estrogen increases serotonin, dopamine, and acetylcholine production, improving insulin sensitivity and enhancing neuroplasticity. This is your brain\'s "spring".',
+      overview: 'This phase runs from the start of your period until ovulation. FSH prompts follicles in the ovaries to grow, and estrogen rises steadily as one becomes dominant. It\'s the part of the cycle that varies most in length, which is why ovulation day differs between people and from cycle to cycle.',
       sections: [
         {
           title: 'How You Might Feel',
-
-          summary: '• Energy rising and rebuilding\n• Optimistic, motivated mood\n• Mental clarity improving\n• Creative and social energy returning\n• Ready to start new projects',
-          details: 'Rising estrogen increases serotonin, dopamine, and acetylcholine production. It improves insulin sensitivity, enhances verbal skills and memory, and increases neuroplasticity.',
+          summary: '• Energy rising after your period\n• A brighter, more motivated mood for some\n• Feeling more sociable\n• Ready to start new things',
+          details: 'Estrogen influences brain chemicals linked to mood, such as serotonin, and some people feel noticeably brighter in this phase. Others notice little change.\n\nLarge reviews haven\'t found reliable changes in memory, attention or other thinking skills across the cycle.',
         },
         {
           title: 'Training & Movement',
-
-          summary: 'This is your power window! Estrogen improves muscle protein synthesis, pain tolerance increases, recovery is faster, and you can handle training volume better.\n\nWhat works well: Heavy strength training, HIIT, plyometrics, learning new skills, increasing training volume.',
-          details: 'If you\'re going to add weight, reps, or intensity to your training, this is the phase to do it. Tendon and ligament strength improves.\n\nTCM views this as the Yin-building phase — movement should build strength and vitality. Ayurveda notes Kapha\'s building qualities dominate — your body is strong and can handle more.',
-          suggestions: ['Heavy lifts', 'HIIT', 'New PRs', 'Plyometrics', 'Longer cardio'],
+          summary: 'If you feel good, it\'s a nice time to push: strength training, intervals, or something new.\n\nThere\'s no need to hold back in other phases if you feel good then too.',
+          details: 'This phase is often called a "power window", but the evidence is weaker than that suggests. Reviews of the research conclude it\'s premature to say cycle phase meaningfully affects strength, performance, or results from strength training.\n\nSome people do feel stronger now, so use how you feel as your guide.',
+          traditional: 'TCM views this as the Yin-building phase, when movement should build strength and vitality.\n\nAyurveda notes that Kapha\'s building qualities dominate, so the body is seen as strong and able to handle more.',
+          suggestions: ['Strength training', 'Intervals', 'Plyometrics', 'Try a new class', 'Longer cardio'],
         },
         {
           title: 'Nutrition',
-
-          summary: 'Prioritise: Quality carbohydrates (quinoa, sweet potatoes, oats), lean proteins (chicken, fish, eggs, legumes), fresh vegetables, fermented foods (kimchi, kefir), and cruciferous vegetables.',
-          details: 'Insulin sensitivity is high — your body uses carbohydrates efficiently. Metabolic rate is lower compared to luteal phase. Your body is rebuilding after menstruation and digestion is typically strong.\n\nNutrient focus: B vitamins (energy production), zinc (supports follicle development), antioxidants (berries, leafy greens).\n\nTCM recommends building Yin and Blood with lighter cooking methods. Ayurveda suggests Kapha-balancing: light, fresh, not overly heavy.',
+          summary: 'Prioritise: balanced meals with whole carbohydrates (oats, quinoa, sweet potatoes), protein (chicken, fish, eggs, tofu, legumes), vegetables, and fermented foods if you enjoy them.',
+          details: 'There isn\'t good evidence that you need to eat differently in this phase. Eating enough carbohydrate and protein supports training at any point in your cycle.\n\nMany people find their appetite is a little lower before ovulation.',
+          traditional: 'TCM recommends building Yin and Blood with lighter cooking methods.\n\nAyurveda suggests Kapha-balancing foods: light, fresh and not overly heavy.',
           suggestions: ['Quinoa', 'Sweet potatoes', 'Kimchi & kefir', 'Cruciferous veg', 'Lean protein'],
         },
         {
           title: 'Energy & Social',
-
-          summary: '• Starting new projects or initiatives\n• Social gatherings and networking\n• Creative brainstorming\n• Learning new skills\n• Important conversations\n• Scheduling meetings or presentations',
-          details: 'Rising estrogen boosts neurotransmitters associated with motivation, connection, and optimism. Your verbal skills, memory, and social cognition are enhanced. This is your planning and initiation phase, set your intentions and start building momentum.',
+          summary: '• Starting new projects\n• Social gatherings\n• Creative brainstorming\n• Learning new skills',
+          details: 'If you feel more outgoing, enjoy it. There\'s no need to schedule important work around your cycle, as research hasn\'t found reliable changes in thinking skills between phases.',
         },
         {
           title: 'Meal Timing',
-
-          summary: '• Your body can handle flexible meal frequency\n• Still listen to hunger cues\n• Good time to experiment with meal timing if curious',
-          details: 'High insulin sensitivity means your body efficiently manages glucose. Your metabolism is at its most flexible and your body can switch between fuel sources easily. Many people find fasting feels easier during follicular phase, but "can tolerate" doesn\'t mean "should do".',
+          summary: '• Eat in the way that suits you\n• Listen to your hunger cues',
+          details: 'There\'s little research on fasting by cycle phase. Your needs depend more on your activity and health than on your phase.',
         },
         {
           title: 'Common Experiences',
-
-          summary: '• Increased libido\n• Clearer skin\n• Better sleep\n• Heightened senses\n• Optimism bias (may take on too much)\n• Cervical fluid changes',
-          details: 'Rising estrogen and testosterone increase sex drive. Estrogen improves skin quality. Taste, smell, and hearing may be enhanced. You may take on too much with the optimism bias so pace yourself. Discharge increases and becomes clearer as ovulation approaches.',
+          summary: '• Rising libido\n• Clearer, wetter discharge as ovulation approaches\n• Feeling more energetic',
+          details: 'As estrogen rises, cervical fluid usually increases and becomes clearer and more slippery near ovulation. Libido often rises too. Skin and sleep changes vary from person to person.',
         },
       ],
       keyTakeaways: [
-        'This is your power window for training',
-        'Rising estrogen boosts mood, energy, and cognitive function',
-        'Your body efficiently uses carbohydrates fuel your workouts',
+        'Many people feel more energetic as estrogen rises',
+        'Train hard if it feels good, but there\'s no proven "power window"',
+        'This phase varies most in length, so ovulation day differs between people',
       ],
     },
     Ovulatory: {
@@ -707,51 +777,47 @@ const CycleApp = () => {
       icon: 'full',
       color: 'from-peach-400 to-peach-600',
       cardBg: 'bg-gradient-to-br from-peach-100 to-peach-200',
-      overview: 'Estrogen peaks, LH surges triggering ovulation, and testosterone rises. Peak estrogen enhances communication centres in the brain, increases dopamine and serotonin, and heightens emotional attunement. You\'re biologically primed for connection and performance.',
+      overview: 'A surge of LH triggers the release of an egg, usually about 12–14 days before your next period. Estrogen peaks just before, and testosterone rises slightly. Miriam estimates this window from your average cycle length, so it may be a few days off.',
       sections: [
         {
           title: 'How You Might Feel',
-
-          summary: '• Peak energy and confidence\n• Maximum social and communication skills\n• Heightened senses and awareness\n• Strong, capable, charismatic\n• Elevated mood and libido',
-          details: 'Peak estrogen enhances communication centres in the brain, increases dopamine and serotonin, and heightens emotional attunement. Testosterone increases strength and assertiveness.',
+          summary: '• Higher libido\n• More energetic or social, for some\n• Clear, stretchy discharge\n• Mild one-sided pelvic pain for some people',
+          details: 'Some people feel a twinge or ache on one side of the lower abdomen around ovulation, called mittelschmerz. It usually lasts a few hours to a couple of days.\n\nLibido often peaks around this time. Mood effects vary from person to person.',
         },
         {
           title: 'Training & Movement',
-
-          summary: 'Peak performance window! Maximum pain tolerance, peak strength and power output, highest testosterone of your entire cycle, optimal coordination and reaction time.\n\nGo for: Maximum effort workouts, HIIT, heavy compound lifts, competitive sports, testing your limits.',
-          details: 'If you\'re going to do something that scares you physically, this is the time. Your body can handle it.\n\nTCM sees peak Yang energy — vigorous movement is appropriate. Ayurveda notes Pitta dominance — you have heat, intensity, and drive. Channel it into strong practice but don\'t overheat.\n\nWorkouts that felt hard during menstruation feel easy now.',
-          suggestions: ['Max effort workouts', 'HIIT & Tabata', 'Heavy compound lifts', 'Group fitness', 'Test your limits'],
+          summary: 'Train as you feel. If you play sports with jumping, cutting or pivoting, take your warm-up and landing technique seriously.',
+          details: 'Reviews haven\'t found a reliable performance peak around ovulation. Some studies suggest that higher estrogen loosens ligaments slightly and may raise the risk of knee (ACL) injuries in the days around ovulation, though findings are mixed.\n\nA thorough warm-up and good landing technique are sensible at any time.',
+          traditional: 'TCM sees this as peak Yang energy, when vigorous movement is appropriate.\n\nAyurveda notes Pitta dominance: heat, intensity and drive. Channel it into strong practice, but don\'t overheat.',
+          suggestions: ['Strength training', 'Group fitness', 'Thorough warm-up', 'Landing drills', 'Team sports'],
         },
         {
           title: 'Nutrition',
-
-          summary: 'Prioritise: Fibre-rich foods (raw vegetables, fruits, whole grains), antioxidants (berries, colourful vegetables), omega-3s (fatty fish, walnuts, flax), cruciferous vegetables, and lighter proteins.',
-          details: 'Metabolism is transitioning and starting to rise. Insulin sensitivity remains good. Digestion is strong. Your gut can handle variety and estrogen supports gut motility.\n\nNutrient focus: Vitamin C (supports progesterone production), glutathione-rich foods (asparagus, avocado), B vitamins.\n\nTCM recommends cooling foods to balance peak Yang. Ayurveda suggests Pitta-balancing: cooling, sweet, bitter — coconut, cilantro, cucumber, mint.',
-          suggestions: ['Raw veggies & salads', 'Berries', 'Fatty fish', 'Colourful vegetables', 'Fresh fruits'],
+          summary: 'Prioritise: fibre (vegetables, fruit, whole grains), colourful plants, and omega-3 fats (oily fish, walnuts, flax).',
+          details: 'Standard healthy-eating advice applies here, and there\'s no strong evidence for phase-specific foods. Appetite tends to be lower around ovulation for many people.',
+          traditional: 'TCM recommends cooling foods to balance peak Yang.\n\nAyurveda suggests Pitta-balancing foods: cooling, sweet and bitter, such as coconut, coriander, cucumber and mint.',
+          suggestions: ['Salads', 'Berries', 'Oily fish', 'Colourful vegetables', 'Fresh fruit'],
         },
         {
           title: 'Energy & Social',
-
-          summary: '• Social events and parties\n• Date nights\n• Creative collaboration\n• Networking events or conferences\n• Leading meetings\n• Public speaking',
-          details: 'Peak estrogen enhances verbal fluency, emotional intelligence, and social bonding. You\'re at your most charismatic and confident. Schedule high-stakes social or professional events during this window as you\'re naturally persuasive, articulate, and confident.',
+          summary: '• Social plans\n• Date nights\n• Creative collaboration\n• Time outdoors',
+          details: 'Some people feel more confident and outgoing around ovulation. Research hasn\'t found reliable changes in verbal skills, memory or other thinking skills across the cycle, so there\'s no need to save important meetings for this window.',
         },
         {
           title: 'Meal Timing',
-
-          summary: '• Intuitive eating works well now\n• Your body will signal clearly when it needs fuel\n• Complete flexibility — do what feels good',
-          details: 'Your metabolic flexibility is at its peak. You can eat frequently or less often — your body adapts easily. Hunger cues are clear and easy to honour during this phase. Trust your body.',
+          summary: '• Eat in the way that suits you\n• Go by your hunger',
+          details: 'There\'s little research on fasting by cycle phase. Many people notice they\'re less hungry around ovulation.',
         },
         {
-          title: 'Common Experiences',
-
-          summary: '• Peak libido\n• Heightened attraction (pheromones!)\n• Clear, stretchy cervical fluid\n• Boundless energy\n• Confidence and social magnetism',
-          details: 'Biological drive for connection is highest. You may find others more attractive — and they find you more attractive too (pheromones). Conversations flow easily. Even if you don\'t sleep as much, you feel good and capable of anything.',
+          title: 'Fertility',
+          summary: '• This is the most fertile time in your cycle\n• Miriam can\'t pinpoint your fertile days\n• Miriam is not a method of contraception',
+          details: 'You can get pregnant from sex in the 5 days before ovulation and on the day of ovulation, because sperm can survive for several days. Ovulation timing varies from cycle to cycle, and Miriam only estimates it from your average cycle length.\n\nIf you want to avoid or plan a pregnancy, a doctor, nurse or pharmacist can help you find a reliable method.',
         },
       ],
       keyTakeaways: [
-        'Peak performance! Test your limits',
-        'You\'re at your most charismatic and confident',
-        'Schedule important social and professional events now',
+        'Ovulation is usually 12–14 days before your next period, not always on day 14',
+        'Warm up well if your sport involves jumping or pivoting',
+        'Miriam can\'t predict your fertile days and isn\'t contraception',
       ],
     },
     'Early Luteal': {
@@ -760,51 +826,47 @@ const CycleApp = () => {
       icon: 'waningGibbous',
       color: 'from-plum-500 to-plum-600',
       cardBg: 'bg-gradient-to-br from-plum-50 to-plum-100',
-      overview: 'Progesterone begins rising after ovulation and climbs steadily. Estrogen rises again (secondary peak) but stays lower than ovulation. Both hormones are elevated together. Progesterone has a calming, slightly sedating effect and raises body temperature, increasing metabolic rate.',
+      overview: 'After ovulation, the empty follicle becomes the corpus luteum and releases progesterone. Progesterone rises, and estrogen has a smaller second rise. Progesterone raises your body temperature slightly.',
       sections: [
         {
           title: 'How You Might Feel',
-
-          summary: '• Energy is still good, just moderated from ovulation peak\n• Productive, task-oriented focus\n• Appetite starts increasing\n• Mood is steady, perhaps more introspective\n• Still capable and functional',
-          details: 'Progesterone has a calming, slightly sedating effect. It raises body temperature slightly and increases metabolic rate. You\'re still riding some estrogen benefits, so this phase can feel quite stable and productive.',
+          summary: '• Steady energy for many people\n• Appetite starting to increase\n• Feeling a little warmer\n• Some breast tenderness',
+          details: 'Progesterone raises body temperature by about 0.3–0.5°C, which is why this phase can feel warmer. Some people find progesterone calming, while others notice little change. Breast tenderness is common as progesterone rises.',
         },
         {
           title: 'Training & Movement',
-
-          summary: 'What works well: Moderate-intensity strength training, pilates or barre classes, swimming, steady-state cardio, power walking or hiking, cycling at moderate pace.\n\nApproach carefully: Very long endurance efforts, back-to-back sessions, training in very hot conditions.',
-          details: 'Body temperature rises slightly (progesterone effect). Recovery takes a bit longer than follicular/ovulatory. You may overheat more easily during workouts. Strength maintenance is very doable — not quite peak performance, but still strong.\n\nTCM: Yang is still present but Qi begins to consolidate. The expansive energy of ovulation transitions to a more focused, inward-moving quality. Moderate movement supports smooth Qi flow.\n\nAyurveda: Transitioning from Pitta to Vata. The fire element is cooling, air element increasing. Stay grounded with steady practice.\n\nMany people find workouts still feel good, just not as effortless as follicular phase.',
-          suggestions: ['Pilates', 'Swimming', 'Moderate strength', 'Steady cardio', 'Hiking'],
+          summary: 'What works well: your usual training. Strength, steady cardio, pilates, swimming or hiking.\n\nTake care with: long or hard sessions in hot weather. Drink plenty of water.',
+          details: 'Research hasn\'t found consistent drops in strength or performance in the luteal phase. Your higher body temperature can make hard efforts in the heat feel tougher, so pace yourself in hot conditions and stay hydrated.',
+          traditional: 'TCM: Yang is still present but Qi begins to consolidate, and the expansive energy of ovulation becomes more focused and inward. Moderate movement supports smooth Qi flow.\n\nAyurveda: transitioning from Pitta to Vata, with the fire element cooling and the air element increasing. Steady practice helps you stay grounded.',
+          suggestions: ['Strength training', 'Pilates', 'Swimming', 'Steady cardio', 'Hiking'],
         },
         {
           title: 'Nutrition',
-
-          summary: 'Prioritise: Complex carbohydrates (quinoa, lentils, sweet potatoes, brown rice), protein with meals (salmon, chicken, tempeh, eggs), healthy fats (avocado, nuts, nut butters), magnesium-rich snacks (pumpkin seeds, almonds, dark chocolate), and satisfying complete meals.',
-          details: 'Metabolic rate begins rising. Insulin sensitivity starts to decrease slightly. Appetite naturally increases. Your body isn\'t "hungrier for no reason" — your metabolic rate has genuinely increased. Eat more.\n\nNutrient focus: B vitamins (chickpeas, poultry, potatoes, bananas) and magnesium.\n\nTCM: Continue Blood nourishment with bone broth, red dates, dark leafy greens. Begin incorporating more warming foods — root vegetables, cooked grains. Smooth Qi flow with citrus, rose tea, fennel.\n\nAyurveda: Grounding Vata foods become more important — warm, cooked, nourishing. Root vegetables, rice, warming spices, ghee.',
-          suggestions: ['Lentils', 'Sweet potatoes', 'Salmon', 'Nut butters', 'Pumpkin seeds', 'Dark chocolate'],
+          summary: 'Prioritise: satisfying meals with protein, whole carbs (lentils, brown rice, sweet potatoes), healthy fats and vegetables. Magnesium-rich snacks like pumpkin seeds and almonds are a good choice.',
+          details: 'Studies suggest people eat about 170 calories a day more on average in the luteal phase than the follicular phase, and resting metabolism may rise slightly, though results vary between studies. Feeling hungrier is normal, so eat to your appetite.',
+          traditional: 'TCM: continue nourishing Blood with bone broth, red dates and dark leafy greens, and add warming foods like root vegetables and cooked grains. Citrus, rose tea and fennel are used to keep Qi flowing smoothly.\n\nAyurveda: grounding Vata foods become more important. Warm, cooked, nourishing meals with root vegetables, rice, warming spices and ghee.',
+          suggestions: ['Lentils', 'Sweet potatoes', 'Salmon or tofu', 'Nut butters', 'Pumpkin seeds'],
         },
         {
           title: 'Energy & Social',
-
-          summary: '• Completing projects started during follicular phase\n• Detail-oriented work and admin tasks\n• Organising and planning\n• Small gatherings with close friends\n• Home projects and nesting activities\n• Creative work that requires focus',
-          details: 'Progesterone\'s calming neurotransmitter effects create a more centred, focused energy. You\'re past the social sparkle of ovulation but still mentally sharp and productive. This is your "finishing" energy — great time to tie up loose ends, organise, and complete tasks that need sustained attention.',
+          summary: '• Finishing projects\n• Detail work and admin\n• Organising and planning\n• Small gatherings with close friends\n• Home projects',
+          details: 'Many people feel steady and focused in this phase, before any premenstrual symptoms start. If you tend to get PMS, it can help to plan a lighter week ahead.',
         },
         {
           title: 'Meal Timing',
-
-          summary: '• Pay close attention to hunger signals\n• Regular meals help stabilise energy\n• Satisfying snacks are appropriate\n• Don\'t push long fasts — your body needs fuel',
-          details: 'Insulin sensitivity is slightly lower than follicular/ovulatory. Appetite is increasing. Your body needs more frequent nourishment as metabolic rate rises. If you\'re genuinely hungry, eat.',
+          summary: '• Pay attention to hunger\n• Regular meals help keep energy steady\n• Snacks are fine',
+          details: 'Appetite often increases after ovulation. There\'s little research on fasting by cycle phase, so if you\'re hungry, eat.',
         },
         {
           title: 'Common Experiences',
-
-          summary: '• Increased appetite (totally normal as metabolic rate has risen)\n• Slight breast tenderness (progesterone effect)\n• Warmer body temperature\n• Stable mood, the calm before potential PMS\n• Good sleep (progesterone can be sleep-promoting)\n• Shift toward introversion',
-          details: 'Progesterone can be sleep-promoting, which is a welcome benefit. Your social battery depletes faster than during the ovulatory phase. Your metabolic rate has risen and your body genuinely needs more fuel.',
+          summary: '• Bigger appetite\n• Breast tenderness\n• Feeling warmer\n• Sleep changes for some',
+          details: 'Progesterone makes some people feel sleepy, while others find their sleep gets lighter closer to their period. Appetite changes and breast tenderness are common and usually ease once your period starts.',
         },
       ],
       keyTakeaways: [
-        'Your metabolic rate increases, honour your hunger',
-        'Great time for completing tasks and detail-oriented work',
-        'Still strong for moderate training but recovery takes longer',
+        'Feeling hungrier is normal, so eat to your appetite',
+        'You can keep training as usual, with extra care in the heat',
+        'A good time to plan ahead if you tend to get PMS',
       ],
     },
     'Late Luteal': {
@@ -813,51 +875,52 @@ const CycleApp = () => {
       icon: 'lastQuarter',
       color: 'from-plum-700 to-plum-800',
       cardBg: 'bg-gradient-to-br from-plum-100 to-plum-200',
-      overview: 'Progesterone and estrogen both drop sharply in the days before your period. This hormonal crash triggers PMS symptoms. Serotonin and dopamine decrease, and your body is preparing for menstruation.',
+      overview: 'In the days before your period, if there\'s no pregnancy, progesterone and estrogen fall. This drop is linked to premenstrual symptoms (PMS), which most people who menstruate notice to some degree.',
       sections: [
         {
           title: 'How You Might Feel',
-
-          summary: '• Energy plummeting\n• Mood swings, irritability, or weepiness\n• Strong cravings (especially carbs and sweets)\n• Bloating and breast tenderness\n• Fatigue and need for rest\n• Low frustration tolerance\n• Desire to withdraw socially',
-          details: 'When progesterone and estrogen drop rapidly, so do their calming and mood-boosting effects. Serotonin and dopamine decrease, triggering carb cravings and mood changes. GABA (calming neurotransmitter) is affected. This is a hormonal crash — your feelings are real and valid.',
+          summary: '• Lower energy\n• Mood swings, irritability or tearfulness\n• Cravings, especially for carbs and sweets\n• Bloating and breast tenderness\n• Wanting to withdraw socially',
+          details: 'Falling estrogen and progesterone affect brain chemicals involved in mood, such as serotonin. That\'s thought to be part of why PMS happens, though it isn\'t fully understood, and some people are more sensitive to these changes than others. Your feelings are real and valid.',
         },
         {
           title: 'Training & Movement',
-
-          summary: 'What works well: Rest days, walking, gentle restorative yoga, stretching and foam rolling, light pilates or barre.\n\nWhat to avoid: Heavy lifting, long endurance sessions, anything that feels like pushing through.',
-          details: 'Hormone withdrawal affects energy profoundly. Motivation decreases (dopamine is lower). Your body genuinely needs rest. Intense training adds stress when your system is already stressed. Recovery capacity is lowest.\n\nTCM: Qi and Blood are turning deeply inward, preparing for menstruation. This is the time for consolidation and rest. Forcing Yang activity depletes reserves.\n\nAyurveda: Vata is high and increasing — you need grounding, warmth, and stillness. Movement should be gentle and supportive, never depleting.\n\nMany people find even a walk can feel like effort. This is normal. Your body is working hard internally. Rest is productive work.',
-          suggestions: ['Rest days', 'Walking', 'Yin yoga', 'Stretching', 'Foam rolling'],
+          summary: 'What works well: regular aerobic exercise like brisk walking, cycling or swimming, plus yoga and stretching.\n\nRest days are fine if you feel rough, but staying active through the month can ease PMS.',
+          details: 'ACOG recommends regular aerobic exercise to ease PMS, including tiredness and low mood. You don\'t need to avoid strength training or hard sessions: research hasn\'t found that this phase reliably lowers performance. Adjust to how you feel on the day.',
+          traditional: 'TCM: Qi and Blood turn inward to prepare for menstruation, so this is seen as a time for consolidation and rest.\n\nAyurveda: Vata is high and rising, so the emphasis is on grounding, warmth and stillness, with gentle, supportive movement.',
+          suggestions: ['Brisk walking', 'Cycling', 'Swimming', 'Yoga', 'Stretching'],
         },
         {
           title: 'Nutrition',
-
-          summary: 'Prioritise: Complex carbohydrates (oatmeal, whole grain bread, sweet potatoes), magnesium (dark chocolate, avocado), calcium, B6 foods (chickpeas, potatoes, bananas), satisfying complete meals, and whatever you\'re craving in moderation.\n\nCRITICAL: Restricting calories during late luteal makes PMS worse.',
-          details: 'Metabolic rate is STILL elevated. Serotonin drops sharply, driving intense carb and sweet cravings. Insulin sensitivity is lowest of the entire cycle. You need around 10% extra calories to meet your body\'s increased needs.\n\nTCM: Deeply nourishing Blood foods — bone broth, red meat, dark leafy greens. Warming, grounding foods — slow-cooked stews, root vegetables, warming spices. Smooth Qi to prevent stagnation with ginger, rose, citrus peel. Avoid cold, raw, or processed foods.\n\nAyurveda: Heavy Vata-calming foods — warm milk with ghee and spices, rice pudding, root vegetable curries. Sweet, sour, salty tastes to ground Vata. Cooked, warm, moist, slightly heavy foods.',
-          suggestions: ['Oatmeal', 'Dark chocolate', 'Sweet potatoes', 'Chickpeas', 'Warming stews', 'Satisfying meals'],
+          summary: 'Prioritise: complex carbohydrates (oats, whole grain bread, sweet potatoes), calcium-rich foods (yogurt, milk or fortified alternatives, leafy greens) and regular, satisfying meals.\n\nCut back on: salt, sugar, caffeine and alcohol.',
+          details: 'This is the standard diet advice for PMS from ACOG. Taking 1,200 mg of calcium a day may reduce physical and mood symptoms for some people, so check with a pharmacist or doctor before starting supplements. Less salt can help with bloating.\n\nCravings are common, and enjoying some of what you crave is fine. Long-term under-eating can disrupt your cycle, so this isn\'t a time to restrict.',
+          traditional: 'TCM: deeply nourishing Blood foods like bone broth and dark leafy greens, warming foods like slow-cooked stews and root vegetables, and ginger, rose or citrus peel to keep Qi moving. Cold and raw foods are avoided.\n\nAyurveda: heavier Vata-calming foods such as warm spiced milk, rice pudding and root vegetable curries. Cooked, warm, moist, slightly heavy meals.',
+          suggestions: ['Oatmeal', 'Yogurt', 'Sweet potatoes', 'Chickpeas', 'Leafy greens', 'Warming stews'],
         },
         {
           title: 'Energy & Social',
-
-          summary: '• Permission to say NO to social obligations\n• Early bedtimes and naps\n• Quiet, alone time (or only with very safe people)\n• Cozy, comforting activities\n• Letting yourself cry if you need to\n• Minimal stimulation\n• Gentle self-compassion',
-          details: 'Plummeting estrogen and progesterone take serotonin, dopamine, and GABA with them. Your stress tolerance drops. Small annoyances feel huge.\n\nReframe PMS: Late luteal phase can reveal what isn\'t working in your life. When your tolerance for BS drops, you see clearly what needs to change. Your emotions aren\'t crazy, they\'re information. Be gentle with yourself.',
+          summary: '• Permission to say no to social plans\n• Early bedtimes\n• Quiet time alone or with people you feel safe with\n• Cozy, comforting activities\n• Letting yourself cry if you need to\n• Gentle self-compassion',
+          details: 'Stress tolerance often drops before your period, and small annoyances can feel bigger. Sleep, time outdoors and lightening your load where you can may help.\n\nSome people find it useful to notice what\'s bothering them during this time, then revisit it after their period.',
         },
         {
           title: 'Meal Timing',
-
-          summary: '• Eat regularly (every 3–4 hours)\n• Don\'t skip breakfast\n• Stabilise blood sugar with protein + complex carbs\n• Honour all hunger\n• Satisfying snacks are necessary, not indulgent',
-          details: 'Insulin sensitivity is lowest. Blood sugar swings are common. Fasting DRAMATICALLY worsens PMS by adding cortisol stress on top of hormone withdrawal. Regular meals and snacks are essential for mood and energy stability.',
+          summary: '• Eat regularly (every 3–4 hours)\n• Combine protein with complex carbs\n• Honour your hunger\n• Snacks are fine',
+          details: 'Long gaps between meals can leave you tired and irritable, which may add to PMS. There\'s little research on fasting by cycle phase, but regular meals with complex carbs are part of standard PMS advice.',
         },
         {
           title: 'Common Experiences',
-
-          summary: 'Physical: Bloating, breast tenderness, acne breakouts, digestive changes, headaches or migraines, fatigue and heaviness.\n\nEmotional: Irritability and anger, tearfulness, anxiety or doom feelings, sadness or low mood.',
-          details: 'Bloating: Progesterone causes water retention, this is temporary. Acne: Androgens rise slightly as estrogen/progesterone drop. Headaches: Estrogen withdrawal is a common trigger. Irritability: Lower frustration tolerance is biological. Tearfulness: Progesterone withdrawal can trigger crying. Anxiety: Neurotransmitter shifts create this.\n\nWhen PMS is severe: If PMS significantly disrupts your life every cycle (can\'t work, relationships suffer, thoughts of self-harm), talk to a healthcare provider. PMDD (premenstrual dysphoric disorder) is a real medical condition that responds to treatment. You don\'t have to suffer through this.',
+          summary: 'Physical: bloating, breast tenderness, acne breakouts, digestive changes, headaches or migraines, tiredness.\n\nEmotional: irritability, tearfulness, anxiety, sadness or low mood.',
+          details: 'Bloating: hormone changes can cause water retention, and cutting back on salt may help. Acne: breakouts before a period are common. Headaches: the drop in estrogen is a common trigger for menstrual migraine. Irritability, tearfulness and anxiety are all common PMS symptoms and usually ease within a few days of your period starting.',
         },
       ],
+      seeADoctor: [
+        'PMS that seriously affects your work, relationships or daily life every month. This may be PMDD (premenstrual dysphoric disorder), a medical condition that is treatable',
+        'Low mood or anxiety that doesn\'t lift once your period starts',
+        'Any thoughts of harming yourself. Contact a doctor straight away, or call your local emergency number or a crisis line (988 in the US, Samaritans on 116 123 in the UK and Ireland, Lifeline on 13 11 14 in Australia)',
+      ],
       keyTakeaways: [
-        'Rest is productive — your body is working hard internally',
-        'Restricting food makes PMS worse — honour your hunger and cravings',
-        'PMS emotions are information, not weakness — be gentle with yourself',
+        'Regular exercise, complex carbs and calcium are the best-supported ways to ease PMS',
+        'Cutting back on salt, sugar, caffeine and alcohol may help',
+        'If PMS seriously affects your life, talk to a doctor. It\'s treatable',
       ],
     },
   };
@@ -1116,6 +1179,31 @@ const CycleApp = () => {
               <p className="text-sm text-plum-700 leading-relaxed">
                 Your data never leaves your device. Your body, your data, your choice. Just remember to use the same device each time as Miriam operates on local device storage only, so your logs live where you left them.
               </p>
+            </div>
+
+            <div className="h-px bg-plum-100"></div>
+
+            <div className="space-y-3">
+              <h3 className="font-bold text-plum-900">Not medical advice</h3>
+              <p className="text-sm text-plum-700 leading-relaxed">
+                Miriam is an educational tool based on general hormonal patterns. It can't diagnose anything, and it isn't a method of contraception. If you're worried about your periods or your health, talk to a doctor, nurse or pharmacist.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="font-bold text-plum-900">Sources</h3>
+              <p className="text-sm text-plum-700 leading-relaxed">
+                Key research reviews and clinical guidance behind Miriam's content:
+              </p>
+              <ul className="space-y-2 text-sm list-disc pl-5">
+                {SOURCES.map((source) => (
+                  <li key={source.url}>
+                    <a href={source.url} target="_blank" rel="noopener noreferrer" className="text-peach-700 underline hover:text-peach-800">
+                      {source.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
 
@@ -1428,17 +1516,15 @@ const CycleApp = () => {
       'Early Luteal': '#E9D8E6', 'Late Luteal': '#D4B5D0'
     };
 
-    // Generate the current predicted cycle (Day 1 to Day cycleLength). If several
-    // cycles have passed since the last logged period, roll forward to the one
-    // containing today.
+    // Show the cycle containing today (see getCycleStatus). When a period is
+    // late, the current cycle is extended up to today instead of wrapping.
+    const status = getCycleStatus(userData.profile);
     const getCurrentCycle = () => {
       const days = [];
       const todayStr = toLocalDateStr();
-      const daysSince = daysBetween(userData.profile.lastPeriodStart, todayStr);
-      const cyclesElapsed = Math.max(0, Math.floor(daysSince / cycleLength));
-      const cycleStartStr = addDays(userData.profile.lastPeriodStart, cyclesElapsed * cycleLength);
+      const cycleStartStr = status.cycleStart;
 
-      for (let cycleDay = 1; cycleDay <= cycleLength; cycleDay++) {
+      for (let cycleDay = 1; cycleDay <= status.daysShown; cycleDay++) {
         const dateStr = addDays(cycleStartStr, cycleDay - 1);
         const date = parseLocalDate(dateStr);
         const isToday = dateStr === todayStr;
@@ -1496,6 +1582,20 @@ const CycleApp = () => {
               ))}
             </div>
           </div>
+
+          {status.status === 'late' && (
+            <div className="bg-peach-50 border border-peach-200 rounded-2xl p-4 text-sm text-plum-700">
+              {status.daysLate === 0
+                ? 'Your period is due today.'
+                : `Your period is ${pluralDays(status.daysLate)} later than expected, so this cycle is shown running long.`}
+              {' '}Log it on the Today tab when it starts.
+            </div>
+          )}
+          {status.status === 'estimated' && (
+            <div className="bg-peach-50 border border-peach-200 rounded-2xl p-4 text-sm text-plum-700">
+              No period logged since {formatShortDate(userData.profile.lastPeriodStart)}, so this calendar is a rough estimate. Log your latest period on the Today tab.
+            </div>
+          )}
 
           {/* Calendar Grid */}
           <div className="bg-white rounded-2xl p-5 shadow-md border border-plum-100" style={{fontFamily: 'system-ui, -apple-system, sans-serif'}}>
@@ -1629,9 +1729,19 @@ const CycleApp = () => {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-white/80 text-sm font-medium">Day {phaseInfo.cycleDay} of {phaseInfo.cycleLength}</p>
+                  <p className="text-white/80 text-sm font-medium">
+                    {phaseInfo.status === 'late'
+                      ? `Day ${phaseInfo.cycleDay} · ${phaseInfo.daysLate === 0 ? 'Period due today' : `Period ${pluralDays(phaseInfo.daysLate)} late`}`
+                      : `Day ${phaseInfo.cycleDay} of ${phaseInfo.cycleLength}${phaseInfo.status === 'estimated' ? ' (estimated)' : ''}`}
+                  </p>
                   <h2 className="text-4xl font-bold mt-1">{phaseInfo.phase} Phase</h2>
-                  <p className="text-white/90 mt-2">Day {phaseInfo.phaseDay} of this phase</p>
+                  <p className="text-white/90 mt-2">
+                    {phaseInfo.status === 'late'
+                      ? 'Your period may start any day'
+                      : phaseInfo.status === 'estimated'
+                        ? `No period logged since ${formatShortDate(userData.profile.lastPeriodStart)}, so this is a rough estimate`
+                        : `Day ${phaseInfo.phaseDay} of this phase`}
+                  </p>
                 </div>
                 <span className="text-6xl">{moonEmojis[phaseToMoon[phaseInfo.phase]]}</span>
               </div>
@@ -1757,6 +1867,18 @@ const CycleApp = () => {
               );
             })}
           </div>
+
+          <div className="bg-gradient-to-br from-plum-50 to-peach-50 rounded-3xl p-6 border border-plum-200 space-y-2">
+            <h3 className="text-lg font-bold text-plum-900">About these guides</h3>
+            <p className="text-sm text-plum-700 leading-relaxed">
+              The guides describe typical hormone patterns across a cycle where you ovulate. Research on adapting training and food to your cycle is still limited and often mixed, so treat the suggestions as ideas to try and go with how you actually feel.
+            </p>
+            <p className="text-sm text-plum-700 leading-relaxed">
+              Sections marked <span className="font-semibold">Traditional perspectives</span> come from Traditional Chinese Medicine and Ayurveda. They're shared for interest, not as scientific evidence. Sources are listed on the About page.
+            </p>
+          </div>
+
+          <SeeADoctorCard items={GENERAL_DOCTOR_SIGNS} footer={CRISIS_NOTE} />
         </div>
 
         <BottomNav active="learn" />
@@ -1834,6 +1956,7 @@ const CycleApp = () => {
                 {expandedSections.includes(index) && (
                   <div className="mt-4 bg-plum-50 rounded-xl p-4 space-y-3 border border-plum-100">
                     <p className="text-sm text-plum-900 leading-relaxed whitespace-pre-line">{section.details}</p>
+                    {section.traditional && <TraditionalPerspective text={section.traditional} />}
                     {section.suggestions && section.suggestions.length > 0 && (
                       <div>
                         <p className="text-sm font-semibold text-plum-900 mb-2">Try:</p>
@@ -1851,6 +1974,13 @@ const CycleApp = () => {
               </div>
             </div>
           ))}
+
+          {guide.seeADoctor && (
+            <SeeADoctorCard
+              items={guide.seeADoctor}
+              footer="You know your body best. If something feels wrong, it's always okay to get it checked."
+            />
+          )}
 
           {/* Key Takeaways */}
           <div className="bg-gradient-to-br from-plum-50 to-peach-50 rounded-3xl p-6 shadow-md border border-plum-200">
