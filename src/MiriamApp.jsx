@@ -96,17 +96,246 @@ const periodLengthFromDates = (startStr, endStr) => {
   return length >= 1 && length <= 14 ? length : null;
 };
 
+// --- Period history -----------------------------------------------------------
+// periodHistory is a chronological list of { start, end, cycleLength }, where
+// cycleLength is filled in once the NEXT period is logged. Averages are
+// recalculated from the most recent cycles. Until there are 3 real cycles, the
+// user's own estimate (profile.statedCycleLength) counts as one extra data
+// point, so a single unusual cycle can't swing predictions too far.
+const HISTORY_WINDOW = 6;
+const MIN_CYCLES_WITHOUT_ESTIMATE = 3;
+
+const mean = (nums) => Math.round(nums.reduce((sum, n) => sum + n, 0) / nums.length);
+
+const sortHistory = (history) => [...(history || [])].sort((a, b) => a.start.localeCompare(b.start));
+
+const recalculateProfile = (profile, history) => {
+  const latest = history[history.length - 1];
+  const cycleLengths = history
+    .map((h) => h.cycleLength)
+    .filter((n) => Number.isFinite(n) && n >= 15 && n <= 60)
+    .slice(-HISTORY_WINDOW);
+  const periodLengths = history
+    .map((h) => periodLengthFromDates(h.start, h.end))
+    .filter(Boolean)
+    .slice(-HISTORY_WINDOW);
+  const estimate = profile.statedCycleLength ?? profile.averageCycleLength;
+  const cycleSamples = cycleLengths.length < MIN_CYCLES_WITHOUT_ESTIMATE
+    ? [...cycleLengths, estimate].filter(Number.isFinite)
+    : cycleLengths;
+
+  return {
+    ...profile,
+    statedCycleLength: estimate,
+    lastPeriodStart: latest.start,
+    lastPeriodEnd: latest.end || '',
+    averageCycleLength: cycleSamples.length ? mean(cycleSamples) : profile.averageCycleLength,
+    averagePeriodLength: periodLengths.length ? mean(periodLengths) : profile.averagePeriodLength,
+  };
+};
+
+// Older saved data may be missing periodHistory; rebuild it from the profile
+const getHistory = (userData) => {
+  const history = sortHistory(userData.periodHistory);
+  if (history.length) return history;
+  return [{ start: userData.profile.lastPeriodStart, end: userData.profile.lastPeriodEnd || null, cycleLength: null }];
+};
+
+const addPeriodStart = (userData, dateStr) => {
+  const history = getHistory(userData);
+  const last = history[history.length - 1];
+  history[history.length - 1] = { ...last, cycleLength: daysBetween(last.start, dateStr) };
+  history.push({ start: dateStr, end: null, cycleLength: null });
+  return { ...userData, periodHistory: history, profile: recalculateProfile(userData.profile, history) };
+};
+
+const addPeriodEnd = (userData, dateStr) => {
+  const history = getHistory(userData);
+  history[history.length - 1] = { ...history[history.length - 1], end: dateStr };
+  return { ...userData, periodHistory: history, profile: recalculateProfile(userData.profile, history) };
+};
+
+// Undo the most recently logged period (e.g. logged by mistake)
+const removeLatestPeriod = (userData) => {
+  const history = getHistory(userData);
+  if (history.length < 2) return userData;
+  history.pop();
+  history[history.length - 1] = { ...history[history.length - 1], cycleLength: null };
+  return { ...userData, periodHistory: history, profile: recalculateProfile(userData.profile, history) };
+};
+
+// --- Hormonal contraception -------------------------------------------------
+// Miriam's phases assume a natural, ovulatory cycle. Most hormonal methods
+// suppress ovulation and flatten the estrogen/progesterone curve, so the
+// phase guidance may not apply. We ask at onboarding (editable in Me) and
+// explain why rather than blocking use.
+// Stored as profile.contraception: 'yes' | 'no'. Earlier builds stored the
+// method itself ('combined', 'mini-pill', ...) or 'none'; normalise on read.
+const CONTRACEPTION_OPTIONS = [
+  { value: 'no', label: 'No', hint: 'Copper IUDs are non-hormonal' },
+  { value: 'yes', label: 'Yes', hint: 'Combined pill, patch or ring, progestin-only (mini) pill, implant or injection, hormonal IUD' },
+];
+
+const normaliseContraception = (value) => {
+  if (!value) return '';
+  if (value === 'no' || value === 'none') return 'no';
+  return 'yes';
+};
+
+const contraceptionLabel = (value) =>
+  ({ yes: 'Yes', no: 'No' })[normaliseContraception(value)] ?? 'Not set';
+
+const usesHormonalContraception = (value) => normaliseContraception(value) === 'yes';
+
+const ContraceptionPicker = ({ value, onChange }) => (
+  <div className="space-y-2" role="radiogroup" aria-label="Hormonal contraception">
+    {CONTRACEPTION_OPTIONS.map((option) => {
+      const selected = normaliseContraception(value) === option.value;
+      return (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={selected}
+          onClick={() => onChange(option.value)}
+          className={`w-full text-left px-4 py-3 rounded-xl border-2 transition ${
+            selected
+              ? 'border-plum-900 bg-plum-900 text-white'
+              : 'border-plum-200 bg-white text-plum-900 hover:bg-plum-50'
+          }`}
+        >
+          <span className="font-medium">{option.label}</span>
+          <span className={`block text-sm ${selected ? 'text-white/80' : 'text-plum-500'}`}>{option.hint}</span>
+        </button>
+      );
+    })}
+  </div>
+);
+
+const ContraceptionNotice = ({ value }) => {
+  if (!usesHormonalContraception(value)) return null;
+  return (
+    <div role="alert" className="miriam-pop bg-peach-50 border-2 border-peach-400 rounded-xl p-4 space-y-3">
+      <p className="font-semibold text-plum-900">Miriam may not be the right fit for you right now</p>
+      <p className="text-sm text-plum-700 leading-relaxed">
+        Miriam's phases are based on the natural rise and fall of estrogen and progesterone in a cycle where you ovulate. Hormonal contraception changes that:
+      </p>
+      <ul className="text-sm text-plum-700 leading-relaxed space-y-2">
+        <li>
+          <strong className="text-plum-900">Combined pill, patch or ring:</strong> synthetic estrogen and progestin keep hormone levels fairly steady and stop ovulation. The bleed in your break week is a withdrawal bleed, not a true period.
+        </li>
+        <li>
+          <strong className="text-plum-900">Implant or injection:</strong> a steady dose of progestin usually stops ovulation, and bleeding is often irregular, light or absent.
+        </li>
+        <li>
+          <strong className="text-plum-900">Hormonal IUD or mini pill:</strong> many people still ovulate, depending on the method, so a natural cycle may continue underneath. Bleeding often gets lighter or less predictable, which makes it hard to tell which phase you're in.
+        </li>
+      </ul>
+      <p className="text-sm text-plum-700 leading-relaxed">
+        You're still welcome to use Miriam for general information. If you're experiencing discomfort or symptoms, talk to a doctor, nurse or pharmacist.
+      </p>
+    </div>
+  );
+};
+
+// --- Period tracker card (Today tab) ----------------------------------------
+const formatShortDate = (str) =>
+  parseLocalDate(str).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+const PeriodTracker = ({ userData, onUpdate }) => {
+  const today = toLocalDateStr();
+  const [mode, setMode] = useState(null); // null | 'start' | 'end'
+  const [date, setDate] = useState(today);
+
+  const history = getHistory(userData);
+  const latest = history[history.length - 1];
+  const { cycle } = sanitiseLengths(userData.profile.averageCycleLength, userData.profile.averagePeriodLength);
+  const daysSinceStart = daysBetween(latest.start, today);
+  const expected = addDays(latest.start, cycle);
+  const isLate = daysSinceStart >= cycle;
+  const canLogEnd = !latest.end && daysSinceStart >= 0 && daysSinceStart <= 13;
+  const canLogStart = latest.start < today;
+
+  const minDate = mode === 'start' ? addDays(latest.start, 1) : latest.start;
+  const dateIsValid = Boolean(date) && date >= minDate && date <= today;
+
+  const open = (nextMode) => { setMode(nextMode); setDate(today); };
+  const save = () => {
+    if (!dateIsValid) return;
+    onUpdate(mode === 'start' ? addPeriodStart(userData, date) : addPeriodEnd(userData, date));
+    setMode(null);
+  };
+
+  return (
+    <div className="bg-white rounded-2xl p-5 shadow-md border border-plum-100 space-y-3">
+      <h3 className="font-bold text-lg text-plum-900">Your period</h3>
+      <p className="text-sm text-plum-700">
+        {canLogEnd
+          ? `Period started ${formatShortDate(latest.start)}. Let Miriam know when it ends.`
+          : isLate
+            ? `Your period was expected around ${formatShortDate(expected)}. If it has started, log it here so Miriam stays on track.`
+            : `Next period expected around ${formatShortDate(expected)}.`}
+      </p>
+
+      {mode ? (
+        <div className="bg-plum-50 rounded-xl p-4 border border-plum-200 space-y-3">
+          <label className="block text-sm font-medium text-plum-900" htmlFor="period-date">
+            {mode === 'start' ? 'First day of bleeding' : 'Last day of bleeding'}
+          </label>
+          <input
+            id="period-date"
+            type="date"
+            value={date}
+            min={minDate}
+            max={today}
+            onChange={(e) => setDate(e.target.value)}
+            className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none"
+          />
+          <div className="flex space-x-3">
+            <button onClick={() => setMode(null)} className="flex-1 bg-white text-plum-700 py-2 rounded-xl font-semibold hover:bg-plum-100 transition border border-plum-200">
+              Cancel
+            </button>
+            <button onClick={save} disabled={!dateIsValid} className="flex-1 bg-plum-900 text-white py-2 rounded-xl font-semibold hover:bg-plum-800 transition disabled:opacity-50 disabled:cursor-not-allowed">
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-3">
+          {canLogStart && (
+            <button onClick={() => open('start')} className="flex-1 bg-peach-400 text-white py-3 rounded-xl font-semibold hover:bg-peach-500 transition">
+              My period started
+            </button>
+          )}
+          {canLogEnd && (
+            <button onClick={() => open('end')} className="flex-1 bg-plum-50 text-plum-900 py-3 rounded-xl font-semibold hover:bg-plum-100 transition border border-plum-200">
+              My period ended
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CHECK_IN_OPTIONS = [
+  { key: 'lowSleep', label: 'Slept badly' },
+  { key: 'stressed', label: 'Stressed' },
+  { key: 'lowEnergy', label: 'Low energy' },
+  { key: 'lowMood', label: 'Low mood' },
+];
+
 const CycleApp = () => {
   const [userData, setUserData] = useState(null);
   const [currentStep, setCurrentStep] = useState(0);
-  const [currentView, setCurrentView] = useState('today'); // 'today', 'cycle', 'log', 'learn', 'me', 'about'
+  const [currentView, setCurrentView] = useState('today'); // 'today', 'cycle', 'learn', 'me', 'about'
   const [learnPhase, setLearnPhase] = useState(null);
   const [onboardingData, setOnboardingData] = useState({
     lastPeriodStart: '',
     lastPeriodEnd: '',
     averageCycleLength: 28,
     averagePeriodLength: 5,
-    isIrregular: false
+    contraception: ''
   });
 
   // Load data from localStorage on mount
@@ -131,22 +360,15 @@ const CycleApp = () => {
       profile: {
         ...onboardingData,
         averageCycleLength: cycle,
+        statedCycleLength: cycle,
         averagePeriodLength: periodLength ?? DEFAULT_PERIOD_LENGTH,
         createdAt: new Date().toISOString()
       },
-      dailyLogs: {},
       periodHistory: [{
         start: onboardingData.lastPeriodStart,
         end: onboardingData.lastPeriodEnd,
         cycleLength: null
-      }],
-      personalPatterns: {
-        cyclesLogged: 0,
-        lastCalculated: null,
-        sleepNeeds: {},
-        energyTrends: {},
-        workoutTolerance: {}
-      }
+      }]
     };
     saveUserData(newUserData);
   };
@@ -169,8 +391,9 @@ const CycleApp = () => {
     return { phase, cycleDay, phaseDay, phaseColor, cycleLength: cycle };
   };
 
-  // Get guidance based on phase and daily inputs
-  const getGuidance = (phase, todayInputs = null) => {
+  // Get guidance based on phase and today's (unsaved) check-in:
+  // checkIn = { lowSleep, stressed, lowEnergy, lowMood } booleans
+  const getGuidance = (phase, checkIn = {}) => {
     const baseGuidance = {
       'Menstrual': {
         training: {
@@ -306,73 +529,74 @@ const CycleApp = () => {
       }
     };
 
-    let guidance = baseGuidance[phase];
+    const guidance = baseGuidance[phase];
+    const isLuteal = phase === 'Early Luteal' || phase === 'Late Luteal';
 
-    if (todayInputs) {
-      const sleep = parseFloat(todayInputs.sleep);
-      const { mood, energy, stress } = todayInputs;
+    // Adjustments in priority order: when several apply to one card, the first
+    // one's message is shown and all of their explanations are combined.
+    const adjustments = [];
+    if (checkIn.lowSleep) {
+      adjustments.push({
+        training: {
+          message: 'Short on sleep? Keep training light today and prioritise rest.',
+          modifier: 'Sleep loss lowers exercise performance and makes hard sessions feel harder. Most adults need 7 or more hours a night.'
+        },
+        fasting: {
+          message: 'Eat regular meals today.',
+          modifier: 'Short sleep tends to increase hunger and cravings, so regular meals can help keep your energy steady.'
+        }
+      });
+    }
+    if (checkIn.stressed) {
+      adjustments.push({
+        training: {
+          message: 'Stressful day? Gentle movement like walking or yoga may suit you better than a hard session.',
+          modifier: 'Physical activity can ease stress, but on a high-stress day an easier session is often more sustainable.'
+        },
+        energy: {
+          message: 'Build in some calm: a walk, time outside, or an early night.',
+          modifier: 'Rest and relaxation help you recover from stress. Rest isn\'t lazy.'
+        },
+        fasting: {
+          message: 'Eat regular meals today.',
+          modifier: 'Skipping meals on a stressful day can leave you low on energy and more irritable.'
+        }
+      });
+    }
+    if (checkIn.lowEnergy) {
+      adjustments.push({
+        training: isLuteal
+          ? {
+              message: 'Low energy is common in the days before your period. Light movement or rest are both fine.',
+              modifier: 'Many people notice lower energy before their period. Go with what your body is telling you.'
+            }
+          : {
+              message: 'Low energy today. Keep movement light and easy.',
+              modifier: 'Energy varies from day to day for lots of reasons. Light movement can help, but rest is fine too.'
+            }
+      });
+    }
+    if (checkIn.lowMood) {
+      adjustments.push({
+        energy: {
+          message: 'Low mood is okay. A walk or time with someone you trust can help, but so can rest.',
+          modifier: 'Regular physical activity is linked to better mood, but forcing yourself rarely helps. If low mood lasts or feels overwhelming, talk to a doctor.'
+        }
+      });
+    }
 
-      if (sleep && sleep < 6) {
-        guidance = {
-          ...guidance,
-          training: {
-            ...guidance.training,
-            message: 'Low sleep detected. Prioritise rest and gentle movement today.',
-            modifier: 'Your body repairs during sleep. Without adequate rest, intense training adds stress rather than building strength.'
-          },
-          fasting: {
-            ...guidance.fasting,
-            message: 'Skip fasting today. Eat when hungry to support recovery.',
-            modifier: 'Sleep deprivation disrupts hunger hormones. Your body needs consistent fuel to recover.'
-          }
-        };
-      }
-
-      if (stress === 'high') {
-        guidance = {
-          ...guidance,
-          training: {
-            ...guidance.training,
-            message: 'High stress detected. Gentle movement like walking or yoga is best.',
-            modifier: 'Cortisol is already elevated. Intense exercise adds more stress. Choose restorative movement.'
-          },
-          energy: {
-            ...guidance.energy,
-            message: 'Your nervous system needs support. Prioritise calming activities.',
-            modifier: 'High cortisol can deplete neurotransmitters. Rest isn\'t lazy - it\'s essential.'
-          },
-          fasting: {
-            ...guidance.fasting,
-            message: 'Eat regularly today. Fasting adds stress when cortisol is high.',
-            modifier: 'Fasting triggers cortisol release. With stress already high, this compounds the problem.'
-          }
-        };
-      }
-
-      if (energy === 'low' && (phase === 'Luteal' || phase === 'Late Luteal' || phase === 'Early Luteal')) {
-        guidance = {
-          ...guidance,
-          training: {
-            ...guidance.training,
-            message: 'Low energy in luteal phase is completely normal. Light stretching or rest.',
-            modifier: 'Progesterone naturally lowers energy. This is your body preparing for menstruation - honour it.'
-          }
-        };
-      }
-
-      if (mood === 'poor') {
-        guidance = {
-          ...guidance,
-          energy: {
-            ...guidance.energy,
-            message: 'Low mood is okay. Movement can help, but so can rest. Do what feels right.',
-            modifier: 'Gentle exercise releases endorphins, but forcing yourself backfires. Listen to your needs.'
-          }
+    const adjusted = { ...guidance };
+    for (const card of ['training', 'nutrition', 'energy', 'fasting']) {
+      const hits = adjustments.filter((a) => a[card]).map((a) => a[card]);
+      if (hits.length) {
+        adjusted[card] = {
+          ...guidance[card],
+          message: hits[0].message,
+          modifier: hits.map((h) => h.modifier).join(' ')
         };
       }
     }
-
-    return guidance;
+    return adjusted;
   };
 
   // Phase guide content for Learn tab
@@ -649,7 +873,7 @@ const CycleApp = () => {
             Your body, your data, your choice
           </p>
           <p className="text-plum-500">
-            Make kinder, smarter decisions around training, nutrition, and energy based on your cycle.
+            Understand what may be happening in your body through your cycle, with ideas for movement, food and energy to try along the way.
           </p>
         </div>
 
@@ -659,8 +883,8 @@ const CycleApp = () => {
             <p className="text-sm text-plum-500">All data stays on your device, under your control</p>
           </div>
           <div className="pl-4 border-l-2 border-peach-400">
-            <h3 className="font-semibold text-plum-900">Personalised Guidance</h3>
-            <p className="text-sm text-plum-500">Recommendations that adapt to your unique rhythm</p>
+            <h3 className="font-semibold text-plum-900">Phase-by-Phase Guide</h3>
+            <p className="text-sm text-plum-500">Based on your cycle length and the periods you log</p>
           </div>
         </div>
 
@@ -741,7 +965,7 @@ const CycleApp = () => {
 
           <div className="bg-peach-50 rounded-xl p-4 border border-peach-200">
             <p className="text-sm text-plum-700 italic">
-              If you're not sure of the exact date, that's okay! An estimate helps us personalise your guidance.
+              If you're not sure of the exact date, that's okay. An estimate helps Miriam work out where you are in your cycle.
             </p>
           </div>
         </div>
@@ -788,21 +1012,6 @@ const CycleApp = () => {
             />
             <p className="text-sm text-plum-400 mt-1">From first day of period to first day of next period (typically 21-35 days)</p>
           </div>
-
-          <div className="bg-gradient-to-br from-plum-50 to-peach-50 border-2 border-plum-200 rounded-xl p-4">
-            <label className="flex items-start space-x-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={onboardingData.isIrregular}
-                onChange={(e) => setOnboardingData({...onboardingData, isIrregular: e.target.checked})}
-                className="mt-1 h-5 w-5 text-plum-700 rounded focus:ring-peach-400 border-plum-300"
-              />
-              <div>
-                <p className="font-semibold text-plum-900">My cycle is irregular</p>
-                <p className="text-sm text-plum-500">We'll use wider prediction windows and focus on symptoms</p>
-              </div>
-            </label>
-          </div>
         </div>
 
         <div className="flex space-x-3">
@@ -813,10 +1022,42 @@ const CycleApp = () => {
             Back
           </button>
           <button
-            onClick={() => {
-              completeOnboarding();
-            }}
+            onClick={() => setCurrentStep(4)}
             className="flex-1 bg-plum-900 text-white py-3 rounded-xl font-semibold hover:bg-plum-800 hover:shadow-xl transition"
+          >
+            Continue
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const OnboardingContraception = () => (
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
+        <div className="space-y-2">
+          <h2 className="text-2xl font-bold text-plum-900">Are you using hormonal contraception?</h2>
+          <p className="text-plum-500">Some methods change your natural hormone cycle, which affects how well Miriam's guidance fits you</p>
+        </div>
+
+        <ContraceptionPicker
+          value={onboardingData.contraception}
+          onChange={(contraception) => setOnboardingData({...onboardingData, contraception})}
+        />
+
+        <ContraceptionNotice value={onboardingData.contraception} />
+
+        <div className="flex space-x-3">
+          <button
+            onClick={() => setCurrentStep(3)}
+            className="flex-1 bg-plum-50 text-plum-700 py-3 rounded-xl font-semibold hover:bg-plum-100 transition border border-plum-200"
+          >
+            Back
+          </button>
+          <button
+            onClick={completeOnboarding}
+            disabled={!onboardingData.contraception}
+            className="flex-1 bg-plum-900 text-white py-3 rounded-xl font-semibold hover:bg-plum-800 hover:shadow-xl transition disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Complete Setup
           </button>
@@ -824,163 +1065,6 @@ const CycleApp = () => {
       </div>
     </div>
   );
-
-  // Daily Log View
-  const LogView = () => {
-      const [todayLog, setTodayLog] = useState({
-    sleep: '',
-    mood: '',
-    energy: '',
-    stress: '',
-  });
-    const today = toLocalDateStr();
-    const existingLog = userData?.dailyLogs?.[today];
-
-    const saveTodayLog = () => {
-      const updatedData = {
-        ...userData,
-        dailyLogs: {
-          ...userData.dailyLogs,
-          [today]: {
-            ...todayLog,
-            timestamp: new Date().toISOString()
-          }
-        }
-      };
-      saveUserData(updatedData);
-      setCurrentView('today');
-      setTodayLog({
-        sleep: '',
-        mood: '',
-        energy: '',
-        stress: '',
-      });
-    };
-
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
-        <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
-          <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
-            <h1 className="text-4xl font-bold bg-gradient-to-r from-plum-900 to-plum-700 bg-clip-text text-transparent">
-              🌙 miriam
-            </h1>
-            <button
-              onClick={() => setCurrentView('about')}
-              className="text-peach-600 hover:text-peach-700 text-sm font-semibold transition"
-            >
-              About
-            </button>
-          </div>
-        </div>
-
-        <div className="max-w-4xl mx-auto px-6 py-8 space-y-6">
-          <div className="bg-white rounded-3xl p-6 shadow-md border border-plum-100 space-y-6">
-            {existingLog && (
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
-                <p className="text-sm text-emerald-800">You've already logged today. Update your entries below.</p>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-sm font-semibold text-plum-900 mb-2">
-                Hours of Sleep
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max="12"
-                value={todayLog.sleep}
-                onChange={(e) => setTodayLog({...todayLog, sleep: e.target.value})}
-                placeholder="7.5"
-                className="w-full px-4 py-3 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none text-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-plum-900 mb-3">
-                Mood
-              </label>
-              <div className="grid grid-cols-4 gap-2">
-                {['poor', 'okay', 'good', 'great'].map((mood) => (
-                  <button
-                    key={mood}
-                    onClick={() => setTodayLog({...todayLog, mood})}
-                    className={`py-3 px-4 rounded-xl font-medium capitalize transition ${
-                      todayLog.mood === mood
-                        ? 'bg-plum-900 text-white shadow-lg'
-                        : 'bg-plum-50 text-plum-700 hover:bg-plum-100 border border-plum-200'
-                    }`}
-                  >
-                    {mood}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-plum-900 mb-3">
-                Energy Level
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {['low', 'medium', 'high'].map((energy) => (
-                  <button
-                    key={energy}
-                    onClick={() => setTodayLog({...todayLog, energy})}
-                    className={`py-3 px-4 rounded-xl font-medium capitalize transition ${
-                      todayLog.energy === energy
-                        ? 'bg-plum-900 text-white shadow-lg'
-                        : 'bg-plum-50 text-plum-700 hover:bg-plum-100 border border-plum-200'
-                    }`}
-                  >
-                    {energy}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-plum-900 mb-3">
-                Stress Level
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {['low', 'medium', 'high'].map((stress) => (
-                  <button
-                    key={stress}
-                    onClick={() => setTodayLog({...todayLog, stress})}
-                    className={`py-3 px-4 rounded-xl font-medium capitalize transition ${
-                      todayLog.stress === stress
-                        ? 'bg-plum-900 text-white shadow-lg'
-                        : 'bg-plum-50 text-plum-700 hover:bg-plum-100 border border-plum-200'
-                    }`}
-                  >
-                    {stress}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="h-px bg-plum-100"></div>
-          </div>
-
-          <button
-            onClick={saveTodayLog}
-            disabled={!todayLog.sleep || !todayLog.mood || !todayLog.energy || !todayLog.stress}
-            className="w-full bg-peach-400 text-white py-4 rounded-2xl font-semibold text-lg hover:bg-peach-500 hover:shadow-xl transform hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
-          >
-            {existingLog ? 'Update Log' : 'Save Log'}
-          </button>
-
-          <button
-            onClick={() => setCurrentView('today')}
-            className="w-full bg-plum-50 text-plum-700 py-3 rounded-xl font-semibold hover:bg-plum-100 transition border border-plum-200"
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-    );
-  };
 
   // About/Project Information View
   const AboutView = () => {
@@ -1009,7 +1093,7 @@ const CycleApp = () => {
                 Your Cycle Guide
               </h2>
               <p className="text-lg text-plum-500 italic">
-                Like an older sister with all the tips, tricks, and the science to back it up.
+                Like an older sister with all the tips and tricks, plus what the research does (and doesn't) say.
               </p>
             </div>
 
@@ -1021,7 +1105,7 @@ const CycleApp = () => {
               </p>
 
               <p>
-                No shame, just practical guidance on how to work <em>with</em> your cycle rather than against it, so you won't be doubled over when Aunt Flo next comes knocking.
+                No shame, just practical ideas for working <em>with</em> your cycle. Research on cycle-based training and nutrition is still limited, and everyone's body is different, so treat Miriam as a starting point and go with how you actually feel.
               </p>
             </div>
 
@@ -1043,43 +1127,7 @@ const CycleApp = () => {
           </button>
         </div>
 
-        {/* Bottom Navigation */}
-        <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-sm border-t border-plum-100 shadow-lg">
-          <div className="max-w-4xl mx-auto px-4 py-3">
-            <div className="flex justify-between items-center gap-2">
-              <button
-                onClick={() => setCurrentView('today')}
-                className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition"
-              >
-                <span className="text-xs font-medium mt-1">Today</span>
-              </button>
-              <button
-                onClick={() => setCurrentView('cycle')}
-                className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition"
-              >
-                <span className="text-xs font-medium mt-1">Cycle</span>
-              </button>
-              <button
-                onClick={() => setCurrentView('log')}
-                className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition"
-              >
-                <span className="text-xs font-medium mt-1">Log</span>
-              </button>
-              <button
-                onClick={() => { setCurrentView('learn'); setLearnPhase(null); }}
-                className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition"
-              >
-                <span className="text-xs font-medium mt-1">Learn</span>
-              </button>
-              <button
-                onClick={() => setCurrentView('me')}
-                className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition"
-              >
-                <span className="text-xs font-medium mt-1">Me</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BottomNav active="about" />
       </div>
     );
   };
@@ -1092,22 +1140,8 @@ const CycleApp = () => {
       lastPeriodEnd: '',
       averageCycleLength: 28,
       averagePeriodLength: 5,
-      isIrregular: false
+      contraception: ''
     });
-
-    const calculateStreak = () => {
-      const logs = userData?.dailyLogs || {};
-      // If today isn't logged yet, keep the streak alive by counting from yesterday
-      let dateStr = toLocalDateStr();
-      if (!logs[dateStr]) dateStr = addDays(dateStr, -1);
-
-      let streak = 0;
-      while (logs[dateStr]) {
-        streak++;
-        dateStr = addDays(dateStr, -1);
-      }
-      return streak;
-    };
 
     const startEditingProfile = () => {
       setEditedProfile({
@@ -1115,7 +1149,7 @@ const CycleApp = () => {
         lastPeriodEnd: userData.profile.lastPeriodEnd,
         averageCycleLength: userData.profile.averageCycleLength,
         averagePeriodLength: userData.profile.averagePeriodLength,
-        isIrregular: userData.profile.isIrregular
+        contraception: normaliseContraception(userData.profile.contraception)
       });
       setIsEditingProfile(true);
     };
@@ -1129,12 +1163,22 @@ const CycleApp = () => {
 
     const saveProfileEdits = () => {
       const { cycle, period } = sanitiseLengths(editedProfile.averageCycleLength, editedProfile.averagePeriodLength);
+      // Keep the latest history entry in step with the edited period dates
+      const history = getHistory(userData);
+      const last = history.length - 1;
+      history[last] = { ...history[last], start: editedProfile.lastPeriodStart, end: editedProfile.lastPeriodEnd || null };
+      if (last > 0) {
+        const gap = daysBetween(history[last - 1].start, editedProfile.lastPeriodStart);
+        history[last - 1] = { ...history[last - 1], cycleLength: gap > 0 ? gap : null };
+      }
       const updatedData = {
         ...userData,
+        periodHistory: history,
         profile: {
           ...userData.profile,
           ...editedProfile,
           averageCycleLength: cycle,
+          statedCycleLength: cycle,
           averagePeriodLength: period
         }
       };
@@ -1181,9 +1225,14 @@ const CycleApp = () => {
       }
     };
 
-    const streak = calculateStreak();
-    const daysLogged = Object.keys(userData?.dailyLogs || {}).length;
-    const cyclesTracked = userData?.periodHistory?.length || 0;
+    const history = getHistory(userData);
+    const recentPeriods = [...history].reverse().slice(0, HISTORY_WINDOW);
+
+    const undoLatestPeriod = () => {
+      if (window.confirm(`Remove the period logged on ${formatLocalDate(history[history.length - 1].start)}?`)) {
+        saveUserData(removeLatestPeriod(userData));
+      }
+    };
 
     return (
       <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
@@ -1203,28 +1252,34 @@ const CycleApp = () => {
         </div>
 
         <div className="max-w-4xl mx-auto px-6 py-8 space-y-6">
-          {/* Data Stats */}
+          {/* Period history */}
           <div className="bg-white rounded-3xl p-6 shadow-md border border-plum-100">
-            <h2 className="text-lg font-bold text-plum-900 mb-4">Your Progress</h2>
-            <div className="space-y-4">
-              <div className="flex items-center justify-between p-4 bg-gradient-to-r from-plum-50 to-peach-50 rounded-xl border-l-4 border-peach-400">
-                <div>
-                  <p className="text-sm text-plum-500">Current Streak</p>
-                  <p className="text-2xl font-bold text-plum-900">{streak} days</p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-4 bg-plum-50 rounded-xl border border-plum-100">
-                  <p className="text-sm text-plum-500 mb-1">Days Logged</p>
-                  <p className="text-2xl font-bold text-plum-900">{daysLogged}</p>
-                </div>
-                <div className="p-4 bg-peach-50 rounded-xl border border-peach-100">
-                  <p className="text-sm text-plum-500 mb-1">Cycles Tracked</p>
-                  <p className="text-2xl font-bold text-plum-900">{cyclesTracked}</p>
-                </div>
-              </div>
-            </div>
+            <h2 className="text-lg font-bold text-plum-900 mb-1">Your Periods</h2>
+            <p className="text-sm text-plum-500 mb-4">
+              Logging each period keeps Miriam's predictions in step with your own cycle.
+            </p>
+            <ul className="divide-y divide-plum-50 text-sm">
+              {recentPeriods.map((entry, idx) => {
+                const length = periodLengthFromDates(entry.start, entry.end);
+                return (
+                  <li key={entry.start} className="flex items-center justify-between gap-4 py-2">
+                    <div>
+                      <p className="font-semibold text-plum-900">{formatLocalDate(entry.start)}</p>
+                      <p className="text-plum-500">
+                        {length ? `${length}-day period` : 'Period end not logged'}
+                        {' · '}
+                        {entry.cycleLength ? `${entry.cycleLength}-day cycle` : 'Current cycle'}
+                      </p>
+                    </div>
+                    {idx === 0 && history.length > 1 && (
+                      <button onClick={undoLatestPeriod} className="text-xs text-peach-600 hover:text-peach-700 font-semibold">
+                        Remove
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           </div>
 
           {/* Profile Info */}
@@ -1244,11 +1299,11 @@ const CycleApp = () => {
             {!isEditingProfile ? (
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between py-2 border-b border-plum-50">
-                  <span className="text-plum-500">Cycle Length</span>
+                  <span className="text-plum-500">Average Cycle Length</span>
                   <span className="font-semibold text-plum-900">{userData.profile.averageCycleLength} days</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-plum-50">
-                  <span className="text-plum-500">Period Length</span>
+                  <span className="text-plum-500">Average Period Length</span>
                   <span className="font-semibold text-plum-900">{userData.profile.averagePeriodLength} days</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-plum-50">
@@ -1259,10 +1314,15 @@ const CycleApp = () => {
                   <span className="text-plum-500">Last Period End</span>
                   <span className="font-semibold text-plum-900">{formatLocalDate(userData.profile.lastPeriodEnd)}</span>
                 </div>
-                <div className="flex justify-between py-2">
-                  <span className="text-plum-500">Irregular Cycle</span>
-                  <span className="font-semibold text-plum-900">{userData.profile.isIrregular ? 'Yes' : 'No'}</span>
+                <div className="flex justify-between gap-4 py-2">
+                  <span className="text-plum-500">Hormonal Contraception</span>
+                  <span className="font-semibold text-plum-900 text-right">{contraceptionLabel(userData.profile.contraception)}</span>
                 </div>
+                {usesHormonalContraception(userData.profile.contraception) && (
+                  <div className="pt-2">
+                    <ContraceptionNotice value={userData.profile.contraception} />
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
@@ -1282,15 +1342,14 @@ const CycleApp = () => {
                   <label className="block text-sm font-medium text-plum-900 mb-2">Average Period Length (days)</label>
                   <input type="number" value={editedProfile.averagePeriodLength} onChange={(e) => setEditedProfile({...editedProfile, averagePeriodLength: parseInt(e.target.value)})} min="1" max="10" className="w-full px-4 py-2 border-2 border-plum-200 rounded-xl focus:border-peach-400 focus:ring-2 focus:ring-peach-100 focus:outline-none" />
                 </div>
-                <div className="bg-plum-50 rounded-xl p-4 border border-plum-200">
-                  <label className="flex items-start space-x-3 cursor-pointer">
-                    <input type="checkbox" checked={editedProfile.isIrregular} onChange={(e) => setEditedProfile({...editedProfile, isIrregular: e.target.checked})} className="mt-1 h-5 w-5 text-plum-700 rounded focus:ring-peach-400 border-plum-300" />
-                    <div>
-                      <p className="font-semibold text-plum-900">My cycle is irregular</p>
-                      <p className="text-sm text-plum-500">Cycles vary by more than 7 days</p>
-                    </div>
-                  </label>
+                <div>
+                  <p className="block text-sm font-medium text-plum-900 mb-2">Hormonal contraception</p>
+                  <ContraceptionPicker
+                    value={editedProfile.contraception}
+                    onChange={(contraception) => setEditedProfile({...editedProfile, contraception})}
+                  />
                 </div>
+                <ContraceptionNotice value={editedProfile.contraception} />
                 <div className="flex space-x-3 pt-2">
                   <button onClick={() => setIsEditingProfile(false)} className="flex-1 bg-plum-50 text-plum-700 py-3 rounded-xl font-semibold hover:bg-plum-100 transition">Cancel</button>
                   <button onClick={saveProfileEdits} className="flex-1 bg-plum-900 text-white py-3 rounded-xl font-semibold hover:bg-plum-800 hover:shadow-xl transition">Save Changes</button>
@@ -1348,28 +1407,7 @@ const CycleApp = () => {
           </div>
         </div>
 
-        {/* Bottom Navigation */}
-        <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-sm border-t border-plum-100 shadow-lg">
-          <div className="max-w-4xl mx-auto px-4 py-3">
-            <div className="flex justify-between items-center gap-2">
-              <button onClick={() => setCurrentView('today')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Today</span>
-              </button>
-              <button onClick={() => setCurrentView('cycle')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Cycle</span>
-              </button>
-              <button onClick={() => setCurrentView('log')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Log</span>
-              </button>
-              <button onClick={() => { setCurrentView('learn'); setLearnPhase(null); }} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Learn</span>
-              </button>
-              <button onClick={() => setCurrentView('me')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-peach-600 bg-peach-50">
-                <span className="text-xs font-semibold mt-1">Me</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BottomNav active="me" />
       </div>
     );
   };
@@ -1405,7 +1443,6 @@ const CycleApp = () => {
         const date = parseLocalDate(dateStr);
         const isToday = dateStr === todayStr;
         const isPast = dateStr < todayStr;
-        const hasLog = userData?.dailyLogs?.[dateStr];
         const { phase: phaseName } = getPhaseForCycleDay(cycleDay, cycleLength, periodLength);
 
         days.push({
@@ -1417,7 +1454,6 @@ const CycleApp = () => {
           dayName: date.toLocaleDateString('en-US', { weekday: 'short' }),
           isToday,
           isPast,
-          hasLog,
           phase: phaseKeys[phaseName],
           phaseName,
         });
@@ -1499,11 +1535,6 @@ const CycleApp = () => {
                       <p className="text-[10px] mt-0.5 opacity-75">{day.monthShort}</p>
                     </div>
 
-                    {day.hasLog && (
-                      <div className="absolute top-1.5 right-1.5">
-                        <div className="w-2 h-2 bg-emerald-500 rounded-full"></div>
-                      </div>
-                    )}
                     {day.isToday && (
                       <div className="absolute -top-1 -right-1 bg-peach-600 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">
                         NOW
@@ -1516,28 +1547,7 @@ const CycleApp = () => {
           </div>
         </div>
 
-        {/* Bottom Navigation */}
-        <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-sm border-t border-plum-100 shadow-lg">
-          <div className="max-w-4xl mx-auto px-4 py-3">
-            <div className="flex justify-between items-center gap-2">
-              <button onClick={() => setCurrentView('today')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Today</span>
-              </button>
-              <button onClick={() => setCurrentView('cycle')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-peach-600 bg-peach-50">
-                <span className="text-xs font-semibold mt-1">Cycle</span>
-              </button>
-              <button onClick={() => setCurrentView('log')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Log</span>
-              </button>
-              <button onClick={() => { setCurrentView('learn'); setLearnPhase(null); }} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Learn</span>
-              </button>
-              <button onClick={() => setCurrentView('me')} className="flex-1 flex flex-col items-center py-2 rounded-lg text-plum-400 hover:text-peach-600 hover:bg-peach-50 transition">
-                <span className="text-xs font-medium mt-1">Me</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BottomNav active="cycle" />
       </div>
     );
   };
@@ -1545,12 +1555,12 @@ const CycleApp = () => {
   // Today View
   const TodayView = () => {
     const phaseInfo = calculatePhase();
-    const today = toLocalDateStr();
-    const todayData = userData?.dailyLogs?.[today];
-    const guidance = phaseInfo ? getGuidance(phaseInfo.phase, todayData) : null;
-    
+    // Today's check-in only adjusts the guidance on screen; it is never saved
+    const [checkIn, setCheckIn] = useState({});
+    const guidance = phaseInfo ? getGuidance(phaseInfo.phase, checkIn) : null;
+
     const [expandedCard, setExpandedCard] = useState(null);
-    
+
     if (!phaseInfo) return null;
 
     const phaseToMoon = {
@@ -1628,19 +1638,30 @@ const CycleApp = () => {
             </div>
           </div>
 
-          {!todayData ? (
-            <div className="bg-peach-50 border-2 border-peach-200 rounded-2xl p-4">
-              <p className="text-plum-800 font-medium">
-                Log your sleep, mood, and energy to get personalised guidance
-              </p>
+          <PeriodTracker userData={userData} onUpdate={saveUserData} />
+
+          <div className="bg-white rounded-2xl p-5 shadow-md border border-plum-100 space-y-3">
+            <div>
+              <h3 className="font-bold text-lg text-plum-900">How are you today?</h3>
+              <p className="text-sm text-plum-500">Tap any that apply to adjust today's guidance. This isn't saved.</p>
             </div>
-          ) : (
-            <div className="bg-emerald-50 border-2 border-emerald-200 rounded-2xl p-4">
-              <p className="text-emerald-900 font-medium">
-                Today's data logged! Your guidance is personalised below.
-              </p>
+            <div className="flex flex-wrap gap-2">
+              {CHECK_IN_OPTIONS.map(({ key, label }) => (
+                <button
+                  key={key}
+                  aria-pressed={Boolean(checkIn[key])}
+                  onClick={() => setCheckIn({ ...checkIn, [key]: !checkIn[key] })}
+                  className={`px-4 py-2 rounded-full text-sm font-medium transition ${
+                    checkIn[key]
+                      ? 'bg-plum-900 text-white shadow'
+                      : 'bg-plum-50 text-plum-700 hover:bg-plum-100 border border-plum-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-          )}
+          </div>
 
           <div className="space-y-4">
             <h3 className="text-xl font-bold text-plum-900">Today's Guidance</h3>
@@ -1652,41 +1673,14 @@ const CycleApp = () => {
               <GuidanceCard title="Meal Times" category="fasting" data={guidance.fasting} />
             </div>
           </div>
-
-          <button
-            onClick={() => setCurrentView('log')}
-            className="w-full bg-peach-400 text-white py-4 rounded-2xl font-semibold text-lg hover:bg-peach-500 hover:shadow-xl transform hover:scale-105 transition-all"
-          >
-            {todayData ? 'Update Today\'s Log' : 'Log Today\'s Data'}
-          </button>
         </div>
 
-        <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-sm border-t border-plum-100 shadow-lg">
-          <div className="max-w-4xl mx-auto px-4 py-3">
-            <div className="flex justify-between items-center gap-2">
-              <button onClick={() => setCurrentView('today')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${currentView === 'today' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-                <span className="text-xs font-semibold mt-1">Today</span>
-              </button>
-              <button onClick={() => setCurrentView('cycle')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${currentView === 'cycle' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-                <span className="text-xs font-medium mt-1">Cycle</span>
-              </button>
-              <button onClick={() => setCurrentView('log')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${currentView === 'log' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-                <span className="text-xs font-medium mt-1">Log</span>
-              </button>
-              <button onClick={() => { setCurrentView('learn'); setLearnPhase(null); }} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${currentView === 'learn' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-                <span className="text-xs font-medium mt-1">Learn</span>
-              </button>
-              <button onClick={() => setCurrentView('me')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${currentView === 'me' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-                <span className="text-xs font-medium mt-1">Me</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BottomNav active="today" />
       </div>
     );
   };
 
-  // Bottom Nav component shared across Learn views
+  // Bottom navigation shared by every main view
   const BottomNav = ({ active }) => (
     <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-sm border-t border-plum-100 shadow-lg">
       <div className="max-w-4xl mx-auto px-4 py-3">
@@ -1696,9 +1690,6 @@ const CycleApp = () => {
           </button>
           <button onClick={() => setCurrentView('cycle')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${active === 'cycle' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
             <span className={`text-xs ${active === 'cycle' ? 'font-semibold' : 'font-medium'} mt-1`}>Cycle</span>
-          </button>
-          <button onClick={() => setCurrentView('log')} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${active === 'log' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
-            <span className={`text-xs ${active === 'log' ? 'font-semibold' : 'font-medium'} mt-1`}>Log</span>
           </button>
           <button onClick={() => { setCurrentView('learn'); setLearnPhase(null); }} className={`flex-1 flex flex-col items-center py-2 rounded-lg transition ${active === 'learn' ? 'text-peach-600 bg-peach-50' : 'text-plum-400 hover:text-peach-600 hover:bg-peach-50'}`}>
             <span className={`text-xs ${active === 'learn' ? 'font-semibold' : 'font-medium'} mt-1`}>Learn</span>
@@ -1885,10 +1876,10 @@ const CycleApp = () => {
     if (currentStep === 1) return <OnboardingPeriodStart />;
     if (currentStep === 2) return <OnboardingPeriodEnd />;
     if (currentStep === 3) return <OnboardingCycleLength />;
+    if (currentStep === 4) return <OnboardingContraception />;
   }
 
   if (currentView === 'about') return <AboutView />;
-  if (currentView === 'log') return <LogView />;
   if (currentView === 'cycle') return <CycleView />;
   if (currentView === 'learn') {
     if (learnPhase) return <PhaseGuideView />;

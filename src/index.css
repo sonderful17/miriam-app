@@ -45,3 +45,18 @@ body {
   min-width: 320px;
   min-height: 100vh;
 }
+
+/* Brief pop-in for notices that appear in response to a choice */
+@keyframes miriam-pop {
+  0% { opacity: 0; transform: translateY(6px) scale(0.98); }
+  60% { opacity: 1; transform: translateY(0) scale(1.01); }
+  100% { opacity: 1; transform: none; }
+}
+
+.miriam-pop {
+  animation: miriam-pop 0.35s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .miriam-pop { animation: none; }
+}
