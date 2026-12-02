@@ -1,5 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+// Self-hosted Lexend (bundled by Vite, no request to Google Fonts)
+import '@fontsource-variable/lexend'
 import './index.css'
 import App from './App.jsx'
 

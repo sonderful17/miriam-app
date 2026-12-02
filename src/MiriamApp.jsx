@@ -1,11 +1,5 @@
 import React, { useState, useEffect } from 'react';
 
-// Import Lexend font
-const fontLink = document.createElement('link');
-fontLink.href = 'https://fonts.googleapis.com/css2?family=Lexend:wght@300;400;500;600;700;800&display=swap';
-fontLink.rel = 'stylesheet';
-document.head.appendChild(fontLink);
-
 const moonEmojis = {
   new: '🌑',
   waxingCrescent: '🌒',
@@ -927,7 +921,7 @@ const CycleApp = () => {
 
   // Onboarding Steps
   const OnboardingWelcome = () => (
-    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
         <div className="text-center space-y-4">
           <div className="text-6xl">🌙</div>
@@ -962,7 +956,7 @@ const CycleApp = () => {
   );
 
   const OnboardingPeriodStart = () => (
-    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
         <div className="space-y-2">
           <h2 className="text-2xl font-bold text-plum-900">When did your last period start?</h2>
@@ -1004,7 +998,7 @@ const CycleApp = () => {
   );
 
   const OnboardingPeriodEnd = () => (
-    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
         <div className="space-y-2">
           <h2 className="text-2xl font-bold text-plum-900">When did it end?</h2>
@@ -1053,7 +1047,7 @@ const CycleApp = () => {
   );
 
   const OnboardingCycleLength = () => (
-    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
         <div className="space-y-2">
           <h2 className="text-2xl font-bold text-plum-900">About your cycle</h2>
@@ -1096,7 +1090,7 @@ const CycleApp = () => {
   );
 
   const OnboardingContraception = () => (
-    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: 'Lexend, sans-serif'}}>
+    <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 flex items-center justify-center p-6" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 space-y-6 border border-plum-200">
         <div className="space-y-2">
           <h2 className="text-2xl font-bold text-plum-900">Are you using hormonal contraception?</h2>
@@ -1132,7 +1126,7 @@ const CycleApp = () => {
   // About/Project Information View
   const AboutView = () => {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         {/* Header */}
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
@@ -1323,7 +1317,7 @@ const CycleApp = () => {
     };
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         {/* Header */}
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
@@ -1551,7 +1545,7 @@ const CycleApp = () => {
     const cycleDays = getCurrentCycle();
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-32" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         {/* Header */}
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
@@ -1709,7 +1703,7 @@ const CycleApp = () => {
     );
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
             <h1 className="text-4xl font-bold bg-gradient-to-r from-plum-900 to-plum-700 bg-clip-text text-transparent">
@@ -1822,7 +1816,7 @@ const CycleApp = () => {
     const phases = PHASE_ORDER;
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-28" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-28" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
             <h1 className="text-4xl font-bold bg-gradient-to-r from-plum-900 to-plum-700 bg-clip-text text-transparent">
@@ -1900,7 +1894,7 @@ const CycleApp = () => {
     };
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-28" style={{fontFamily: 'Lexend, sans-serif'}}>
+      <div className="min-h-screen bg-gradient-to-br from-plum-50 via-peach-50 to-plum-100 pb-28" style={{fontFamily: "'Lexend Variable', sans-serif"}}>
         <div className="bg-white/80 backdrop-blur-sm shadow-sm border-b border-plum-100">
           <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
             <button
